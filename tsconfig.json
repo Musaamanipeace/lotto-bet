@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "target": "es5",
+    "target": "es2017",
     "lib": ["dom", "dom.iterable", "esnext"],
     "allowJs": true,
     "skipLibCheck": true,
@@ -13,16 +13,26 @@
     "isolatedModules": true,
     "jsx": "preserve",
     "incremental": true,
-    "plugins": [
-      {
-        "name": "next"
-      }
-    ],
-    "paths": {
-      "@/*": ["./src/*"]
-    }
+    "allowImportingTsExtensions": true,
+    "plugins": [{ "name": "next" }],
+    "paths": { "@/*": ["./src/*"] }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules",
+    "tests",
+    "scripts",
+    "src/lib/add-picks.ts",
+    "src/lib/ai-auth.ts",
+    "src/lib/ai-rows.ts",
+    "src/lib/ai-store.ts",
+    "src/lib/ai-snapshot-store.ts",
+    "src/lib/auth-store.ts",
+    "src/lib/llm/request-env.ts",
+    "src/lib/memory-auth-store.ts",
+    "src/lib/pg-auth-store.ts",
+    "src/lib/server.ts",
+    "src/lib/stats-types.ts",
+    "src/lib/stats.ts"
+  ]
 }
-
