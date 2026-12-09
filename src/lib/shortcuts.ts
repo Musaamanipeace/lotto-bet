@@ -75,7 +75,7 @@ export function validateShortcutInput(input: { label?: unknown; target?: unknown
 // In-memory per-user fallback store
 const memShortcuts = new Map<string, UserShortcut[]>();
 let memSeq = 0;
-const usePg = () => Boolean(process.env.DATABASE_URL);
+const hasPg = () => Boolean(process.env.DATABASE_URL);
 
 export function listShortcuts(userId: string | null): UserShortcut[] {
   if (!userId) return [];
@@ -194,7 +194,7 @@ function rowToShortcut(r: PgShortcutRow): UserShortcut {
 
 export async function listShortcutsDb(userId: string | null): Promise<UserShortcut[]> {
   if (!userId) return [];
-  if (!usePg()) return listShortcuts(userId);
+  if (!hasPg()) return listShortcuts(userId);
   const r = await queryAsUser<PgShortcutRow>(
     userId,
     `SELECT id, user_id, label, target, icon, position, (extract(epoch from created_at)*1000)::bigint AS created_ms
@@ -211,7 +211,7 @@ export async function addShortcutDb(
   input: { label?: unknown; target?: unknown },
 ): Promise<{ ok: true; shortcut: UserShortcut } | { ok: false; error: string }> {
   if (!userId) return { ok: false, error: 'Sign in required.' };
-  if (!usePg()) return addShortcut(userId, input);
+  if (!hasPg()) return addShortcut(userId, input);
 
   const valid = validateShortcutInput(input);
   if (!valid.ok) return valid;
@@ -240,7 +240,7 @@ export async function updateShortcutDb(
   labelRaw: unknown,
 ): Promise<{ ok: true; shortcut: UserShortcut } | { ok: false; error: string }> {
   if (!userId) return { ok: false, error: 'Sign in required.' };
-  if (!usePg()) return updateShortcut(userId, id, labelRaw);
+  if (!hasPg()) return updateShortcut(userId, id, labelRaw);
   if (!UUID_RE.test(id)) return { ok: false, error: 'Invalid shortcut ID.' };
 
   const labelRes = normalizeShortcutLabel(labelRaw);
@@ -260,7 +260,7 @@ export async function updateShortcutDb(
 
 export async function deleteShortcutDb(userId: string | null, id: string): Promise<boolean> {
   if (!userId) return false;
-  if (!usePg()) return deleteShortcut(userId, id);
+  if (!hasPg()) return deleteShortcut(userId, id);
   if (!UUID_RE.test(id)) return false;
 
   const r = await queryAsUser(
@@ -276,7 +276,7 @@ export async function reorderShortcutsDb(
   orderedIds: string[],
 ): Promise<{ ok: true; shortcuts: UserShortcut[] } | { ok: false; error: string }> {
   if (!userId) return { ok: false, error: 'Sign in required.' };
-  if (!usePg()) return reorderShortcuts(userId, orderedIds);
+  if (!hasPg()) return reorderShortcuts(userId, orderedIds);
 
   const existing = await listShortcutsDb(userId);
   const byId = new Map(existing.map((s) => [s.id, s]));
