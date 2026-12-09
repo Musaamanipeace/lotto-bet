@@ -1,112 +1,209 @@
-import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'crypto';
-import { fail, ok, type Result } from './result.ts';
+import crypto from 'node:crypto';
+import { cookies } from 'next/headers';
+import { hasDatabaseConfigured, queryDb } from './db';
 
-export const SESSION_COOKIE = 'lb_session';
-export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const USERNAME_RE = /^[a-z0-9_]{3,32}$/;
-export const PASSWORD_MIN = 8;
-export const PASSWORD_MAX = 128; // upper bound so a huge body cannot be used to burn CPU in scrypt
+export const SESSION_COOKIE_NAME = 'lottobet_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
-export type User = { id: string; username: string };
-
-/** Persistence for users and sessions. Postgres in the app (pg-auth-store.ts), in-memory in tests only. */
-export interface AuthStore {
-  /** Returns 'taken' when the username already exists. */
-  createUser(username: string, passwordHash: string): Promise<{ id: string } | 'taken'>;
-  findUserByUsername(username: string): Promise<{ id: string; username: string; passwordHash: string } | null>;
-  createSession(userId: string, tokenHash: string, expiresAt: number): Promise<void>;
-  /** Returns the user only if the session exists and has not expired at `now`. */
-  findSessionUser(tokenHash: string, now: number): Promise<User | null>;
-  deleteSession(tokenHash: string): Promise<void>;
+export interface AuthSession {
+  userId: string;
+  username: string;
+  exp: number;
 }
 
-const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
+// Ephemeral in-memory fallback ONLY if SESSION_SECRET env var isn't set (never hardcoded, never persisted)
+const globalForAuth = globalThis as unknown as {
+  __lottobetEphemeralSecret?: string;
+  __lottobetRateMap?: Map<string, number[]>;
+};
 
-function scryptAsync(password: string, salt: Buffer, p: typeof SCRYPT): Promise<Buffer> {
-  return new Promise((resolve, reject) =>
-    scryptCb(password, salt, p.keylen, { N: p.N, r: p.r, p: p.p }, (e, k) => (e ? reject(e) : resolve(k))),
-  );
-}
-
-/** Format: scrypt$N$r$p$saltB64$hashB64. Per-password random salt; parameters travel with the hash. */
-export async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16);
-  const key = await scryptAsync(password, salt, SCRYPT);
-  return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64'), key.toString('base64')].join('$');
-}
-
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const [alg, n, r, p, saltB64, hashB64] = stored.split('$');
-  if (alg !== 'scrypt' || !saltB64 || !hashB64) return false;
-  const params = { N: Number(n), r: Number(r), p: Number(p), keylen: Buffer.from(hashB64, 'base64').length };
-  if (![params.N, params.r, params.p].every((x) => Number.isInteger(x) && x > 0)) return false;
-  let key: Buffer;
-  try { key = await scryptAsync(password, Buffer.from(saltB64, 'base64'), params); } catch { return false; }
-  const want = Buffer.from(hashB64, 'base64');
-  return key.length === want.length && timingSafeEqual(key, want);
-}
-
-export function validateCredentials(usernameRaw: unknown, passwordRaw: unknown): Result<{ username: string; password: string }> {
-  if (typeof usernameRaw !== 'string' || typeof passwordRaw !== 'string') return fail('Username and password are required');
-  const username = usernameRaw.trim().toLowerCase();
-  if (!USERNAME_RE.test(username)) return fail('Username must be 3-32 characters: letters, digits or underscore');
-  if (passwordRaw.length < PASSWORD_MIN) return fail(`Password must be at least ${PASSWORD_MIN} characters`);
-  if (passwordRaw.length > PASSWORD_MAX) return fail(`Password must be at most ${PASSWORD_MAX} characters`);
-  return ok({ username, password: passwordRaw });
-}
-
-export const newSessionToken = () => randomBytes(32).toString('base64url');
-/** Only the hash is stored, so a leaked database does not leak usable session tokens. */
-export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
-
-type Session = { token: string; expiresAt: number; user: User };
-
-async function startSession(store: AuthStore, user: User, now: number): Promise<Session> {
-  const token = newSessionToken();
-  const expiresAt = now + SESSION_TTL_MS;
-  await store.createSession(user.id, hashToken(token), expiresAt);
-  return { token, expiresAt, user };
-}
-
-export async function signUp(store: AuthStore, usernameRaw: unknown, passwordRaw: unknown, now = Date.now()): Promise<Result<Session>> {
-  const c = validateCredentials(usernameRaw, passwordRaw);
-  if (!c.ok) return c;
-  const created = await store.createUser(c.username, await hashPassword(c.password));
-  if (created === 'taken') return fail('That username is already taken');
-  return ok(await startSession(store, { id: created.id, username: c.username }, now));
-}
-
-// A real hash to compare against when the username does not exist, so timing does not reveal which usernames exist.
-const DUMMY_HASH = hashPassword('not-a-real-password');
-
-export async function logIn(store: AuthStore, usernameRaw: unknown, passwordRaw: unknown, now = Date.now()): Promise<Result<Session>> {
-  const generic = fail('Invalid username or password');
-  if (typeof usernameRaw !== 'string' || typeof passwordRaw !== 'string' || passwordRaw.length > PASSWORD_MAX) return generic;
-  const user = await store.findUserByUsername(usernameRaw.trim().toLowerCase());
-  const good = await verifyPassword(passwordRaw, user ? user.passwordHash : await DUMMY_HASH);
-  if (!user || !good) return generic;
-  return ok(await startSession(store, { id: user.id, username: user.username }, now));
-}
-
-export async function userForToken(store: AuthStore, token: string | null, now = Date.now()): Promise<User | null> {
-  if (!token) return null;
-  return store.findSessionUser(hashToken(token), now);
-}
-
-export async function logOut(store: AuthStore, token: string | null): Promise<void> {
-  if (token) await store.deleteSession(hashToken(token));
-}
-
-export function readSessionToken(cookieHeader: string | null): string | null {
-  for (const part of (cookieHeader ?? '').split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === SESSION_COOKIE) return decodeURIComponent(part.slice(i + 1).trim()) || null;
+function getSessionSecret(): string {
+  const configured = (
+    process.env.SESSION_SECRET ||
+    process.env.AUTH_SECRET ||
+    process.env.CRON_SECRET ||
+    ''
+  ).trim();
+  if (configured) return configured;
+  if (!globalForAuth.__lottobetEphemeralSecret) {
+    globalForAuth.__lottobetEphemeralSecret = crypto.randomBytes(32).toString('hex');
   }
-  return null;
+  return globalForAuth.__lottobetEphemeralSecret;
 }
 
-export function sessionCookie(token: string, expiresAt: number, secure: boolean): string {
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Expires=${new Date(expiresAt).toUTCString()}${secure ? '; Secure' : ''}`;
+export function hashPasswordServer(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
 }
-export const clearedSessionCookie = (secure: boolean) =>
-  `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`;
+
+export function verifyPasswordServer(password: string, storedHash: string): boolean {
+  if (!storedHash || !storedHash.startsWith('scrypt:')) return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 3) return false;
+  const [, salt, hexHash] = parts;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(hexHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function signSessionToken(session: AuthSession): string {
+  const payload = Buffer.from(JSON.stringify(session), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifySessionToken(token: string | undefined | null): AuthSession | null {
+  if (!token || typeof token !== 'string') return null;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return null;
+  const payload = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!payload || !sig) return null;
+
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', getSessionSecret())
+      .update(payload)
+      .digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return null;
+    }
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as AuthSession;
+    if (!decoded || !decoded.userId || !decoded.username || typeof decoded.exp !== 'number') {
+      return null;
+    }
+    if (Date.now() > decoded.exp) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export function buildSessionCookieHeader(
+  token: string,
+  req: Request,
+  clear: boolean = false
+): string {
+  const proto = req.headers.get('x-forwarded-proto') || (req.url.startsWith('https://') ? 'https' : 'http');
+  const maxAge = clear ? 0 : SESSION_TTL_SECONDS;
+  if (proto === 'https') {
+    return `${SESSION_COOKIE_NAME}=${clear ? '' : token}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAge}`;
+  }
+  return `${SESSION_COOKIE_NAME}=${clear ? '' : token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+export function createSessionCookieValue(userId: string, username: string): string {
+  return signSessionToken({
+    userId,
+    username,
+    exp: Date.now() + SESSION_TTL_SECONDS * 1000,
+  });
+}
+
+export async function getRequestSession(req?: Request): Promise<AuthSession | null> {
+  if (req) {
+    const cookieHeader = req.headers.get('cookie') || '';
+    const parts = cookieHeader.split(';');
+    for (const part of parts) {
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      const name = part.slice(0, eq).trim();
+      if (name === SESSION_COOKIE_NAME) {
+        const val = decodeURIComponent(part.slice(eq + 1).trim());
+        return verifySessionToken(val);
+      }
+    }
+  }
+  try {
+    const jar = cookies();
+    const val = jar.get(SESSION_COOKIE_NAME)?.value;
+    return verifySessionToken(val);
+  } catch {
+    return null;
+  }
+}
+
+export function verifySameOriginRequest(req: Request): boolean {
+  const origin = req.headers.get('origin');
+  if (!origin) return true; // Same-origin or non-browser client
+  const host = req.headers.get('x-forwarded-host') || req.headers.get('host');
+  if (!host) return true;
+  try {
+    const parsedOrigin = new URL(origin);
+    return parsedOrigin.host === host;
+  } catch {
+    return false;
+  }
+}
+
+export function checkRateLimit(
+  bucketKey: string,
+  maxRequests: number = 60,
+  windowMs: number = 60_000
+): { allowed: true } | { allowed: false; retryAfterSec: number } {
+  if (!globalForAuth.__lottobetRateMap) {
+    globalForAuth.__lottobetRateMap = new Map();
+  }
+  const map = globalForAuth.__lottobetRateMap;
+  const now = Date.now();
+  const prev = (map.get(bucketKey) || []).filter((ts) => now - ts < windowMs);
+  if (prev.length >= maxRequests) {
+    const oldest = prev[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    map.set(bucketKey, prev);
+    return { allowed: false, retryAfterSec };
+  }
+  prev.push(now);
+  map.set(bucketKey, prev);
+  return { allowed: true };
+}
+
+/**
+ * Safe idempotent table bootstrap for users & user_settings.
+ * Never throws silently; returns structured failure if DB is unconfigured or unavailable.
+ */
+export async function ensureAuthAndSettingsTables(): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!hasDatabaseConfigured()) {
+    return { ok: false, error: 'Database not configured' };
+  }
+  try {
+    await queryDb(`
+      CREATE TABLE IF NOT EXISTS users (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        username VARCHAR(50) UNIQUE NOT NULL,
+        password_hash VARCHAR(255) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await queryDb(`
+      CREATE TABLE IF NOT EXISTS user_settings (
+        user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        custom_templates JSONB NOT NULL DEFAULT '[]'::jsonb,
+        pick_guardrails JSONB NOT NULL DEFAULT '{}'::jsonb,
+        preferences JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await queryDb(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS custom_templates JSONB NOT NULL DEFAULT '[]'::jsonb;`);
+    await queryDb(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS pick_guardrails JSONB NOT NULL DEFAULT '{}'::jsonb;`);
+    await queryDb(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS preferences JSONB NOT NULL DEFAULT '{}'::jsonb;`);
+    return { ok: true };
+  } catch (err) {
+    console.error('[auth] Table setup error:', err instanceof Error ? err.message : String(err));
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

@@ -2,75 +2,67 @@
 
 import React, { useState } from 'react';
 import { SelectedPick, StandardGame, UserProfile, SavedBetslip } from '@/types';
-import { listSavedSlips, getCurrentUser } from '@/lib/storage';
-import { Sparkles, Loader2 } from 'lucide-react';
+import { listSavedSlips } from '@/lib/storage';
+import { runPreparedBrowserAiJob } from '@/lib/llm/browserJobRunner';
+import { getVaultUnlockedProviders } from '@/lib/key-vault';
+import { Sparkles, Loader2, Lock } from 'lucide-react';
 
 interface AiCoachPanelProps {
   selections: SelectedPick[];
   games: StandardGame[];
   user: UserProfile | null;
+  onOpenSettings?: () => void;
 }
 
-export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({ selections, games, user }) => {
+export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
+  selections,
+  games,
+  user,
+  onOpenSettings,
+}) => {
   const [prompt, setPrompt] = useState(
-    'Review my current slip. Flag weak legs and suggest better replacements from available fixtures if possible. Summarize how my saved tickets have been performing.'
+    'Review my current slip. Flag weak legs and suggest replacements from available fixtures where relevant. Summarize how saved tickets have performed.'
   );
   const [analysis, setAnalysis] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const run = async () => {
-    const u = user || getCurrentUser();
+    if (!user) {
+      setError('Sign in to run AI analysis.');
+      return;
+    }
+    const unlocked = getVaultUnlockedProviders();
+    const provider = unlocked[0] || 'gemini';
+
     setLoading(true);
     setError(null);
     setAnalysis(null);
     try {
-      const saved: SavedBetslip[] = u ? listSavedSlips(u.username) : [];
-      const sample = games.slice(0, 40).map((g) => ({
-        id: g.id,
-        eventId: g.eventId,
-        homeTeam: g.homeTeam,
-        awayTeam: g.awayTeam,
-        league: g.league,
-        kickoffTime: g.kickoffTime,
-        markets: g.markets,
-      }));
-      const res = await fetch('/api/ai-analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const saved: SavedBetslip[] = listSavedSlips(user.username);
+      const res = await runPreparedBrowserAiJob({
+        kind: 'analyze',
+        provider,
+        prepareBody: {
           prompt,
-          apiKey: u?.llmApiKey,
-          provider: u?.llmProvider || 'gemini',
-          model: u?.llmModel,
-          baseUrl: u?.llmBaseUrl,
-          context: {
-            currentSelections: selections,
-            savedSlips: saved.map((s) => ({
-              name: s.name,
-              status: s.status,
-              totalOdds: s.totalOdds,
-              bookingCode: s.bookingCode,
-              createdAt: s.createdAt,
-              earliestKickoff: s.earliestKickoff,
-              legs: s.selections.map((p) => ({
-                homeTeam: p.homeTeam,
-                awayTeam: p.awayTeam,
-                marketName: p.marketName,
-                pick: p.pick,
-                odd: p.odd,
-                kickoffTime: p.kickoffTime,
-              })),
-            })),
-            availableGamesSample: sample,
-          },
-        }),
+          activeSlip: selections,
+          savedSlips: saved.map((s) => ({
+            name: s.name,
+            status: s.status,
+            totalOdds: s.totalOdds,
+            bookingCode: s.bookingCode,
+            createdAt: s.createdAt,
+            earliestKickoff: s.earliestKickoff,
+            legs: s.selections,
+          })),
+          availableMatches: games.slice(0, 35),
+        },
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'AI request failed');
+
+      if (!res.ok) {
+        throw new Error(res.error);
       }
-      setAnalysis(data.analysis || '(empty response)');
+      setAnalysis(String(res.data.analysis || '(empty response)'));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -80,12 +72,23 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({ selections, games, u
 
   return (
     <div className="bg-[#111927] border border-slate-800 rounded-2xl p-4 space-y-3">
-      <div className="flex items-center gap-2 text-sm font-bold text-white">
-        <Sparkles className="w-4 h-4 text-emerald-400" />
-        AI Strategy Coach
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-bold text-white">
+          <Sparkles className="w-4 h-4 text-emerald-400" />
+          AI Strategy Coach
+        </div>
+        {onOpenSettings && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-1"
+          >
+            <Lock className="w-3 h-3" /> Vault Settings
+          </button>
+        )}
       </div>
       <p className="text-[11px] text-slate-400">
-        Analyzes your prompt, current slip, saved ticket results, and live fixture sample to review risk and suggest optimizations.
+        Runs directly from your browser using your unlocked Encrypted Vault key via prepare/finish verification.
       </p>
       <textarea
         value={prompt}
@@ -112,4 +115,3 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({ selections, games, u
     </div>
   );
 };
-

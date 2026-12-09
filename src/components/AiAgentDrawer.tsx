@@ -1,17 +1,18 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { SelectedPick, StandardGame, UserProfile, AIProvider, ByokKeys } from '@/types';
-import { calculateAccumulatorOdds, mergePicksIntoSlip } from '@/lib/filterEngine';
+import { FilterTemplate, SelectedPick, StandardGame, UserProfile, VaultAIProvider } from '@/types';
+import { calculateAccumulatorOdds } from '@/lib/filterEngine';
 import { saveBetslip, listSavedSlips } from '@/lib/storage';
+import { getUnlockedKey, isVaultUnlocked, lockVault } from '@/lib/key-vault';
+import { VAULT_PROVIDER_META } from '@/lib/llm/providers';
+import { runPreparedBrowserAiJob } from '@/lib/llm/browserJobRunner';
 import {
-  getByokKeys,
-  saveByokKeys,
-  PROVIDER_LABELS,
-  POPULAR_MODELS,
-  validateKeyFormat,
-  BYOK_CHANGED_EVENT,
-} from '@/lib/byokStorage';
+  AgentExecutionHooks,
+  executeAgentAction,
+  ValidatedAgentAction,
+} from '@/lib/agentActions';
+import { PickGuardrails } from '@/lib/guardrails';
 import {
   Bot,
   User,
@@ -22,27 +23,37 @@ import {
   BookmarkPlus,
   Plus,
   ArrowRight,
-  TrendingUp,
-  ShieldAlert,
   CheckCircle2,
-  Trash2,
   RotateCcw,
   Settings,
-  Key,
-  ChevronDown,
   AlertTriangle,
   Cpu,
-  Check,
+  Lock,
+  Undo2,
+  ShieldAlert,
 } from 'lucide-react';
+
+interface ActionLogEntry {
+  id: string;
+  text: string;
+  ok: boolean;
+  undone?: boolean;
+  undo?: () => void;
+}
+
+interface PendingConfirmEntry {
+  id: string;
+  action: ValidatedAgentAction;
+  status: 'pending' | 'confirmed' | 'cancelled';
+}
 
 interface Message {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   proposedPicks?: SelectedPick[];
-  action?: string;
-  slipNameToSave?: string;
-  confidenceScore?: number;
+  actionLogs?: ActionLogEntry[];
+  pendingConfirmations?: PendingConfirmEntry[];
   isError?: boolean;
 }
 
@@ -56,15 +67,20 @@ interface AiAgentDrawerProps {
   onAppendToSlip: (selections: SelectedPick[]) => void;
   onRefreshSavedSlips?: () => void;
   onOpenSettings?: () => void;
+  guardrails?: PickGuardrails;
+  customTemplates?: FilterTemplate[];
+  agentHooks?: AgentExecutionHooks;
 }
 
 const QUICK_PROMPTS = [
-  'Pick 5 safe Over 0.5 goals matches for tonight',
-  'Build a 4-leg Double Chance banker accumulator',
-  'Find 3 high-confidence Home Wins under 1.45',
-  'Analyze the risk of my current matches in slip',
-  'Recommend 6 low-risk games with total odds around 3x',
+  'Save these filters as "Weekend Safe"',
+  'Switch strategy to Barbell and add 4 legs',
+  'Toggle tennis off in my filters',
+  'Build a 4-leg Double Chance accumulator',
+  'Generate SportyBet booking code for my slip',
 ];
+
+const PROVIDERS: VaultAIProvider[] = ['gemini', 'openrouter', 'mistral', 'anthropic'];
 
 export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
   isOpen,
@@ -76,53 +92,25 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
   onAppendToSlip,
   onRefreshSavedSlips,
   onOpenSettings,
+  guardrails,
+  customTemplates = [],
+  agentHooks,
 }) => {
-  const [byok, setByok] = useState<ByokKeys>(getByokKeys());
-  const [selectedProvider, setSelectedProvider] = useState<AIProvider>('gemini');
-  const [selectedModel, setSelectedModel] = useState<string>('gemini-2.5-flash');
-  const [showQuickKeyInput, setShowQuickKeyInput] = useState(false);
-  const [quickKeyVal, setQuickKeyVal] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState<VaultAIProvider>('gemini');
+  const [selectedModel, setSelectedModel] = useState<string>(VAULT_PROVIDER_META.gemini.defaultModel);
 
   const [messages, setMessages] = useState<Message[]>([
     {
       id: 'welcome',
       role: 'assistant',
       content:
-        "Hello! I am your LottoBet AI Betting Agent. You can discuss match strategy with me, ask me to build accumulators (e.g. *'Pick 5 Over 0.5s under 1.20'*, *'Build 4 Double Chance bankers'*), analyze your current slip, or save slips by name. Select your preferred model provider above and ask anything!",
+        'Hello! I am your LottoBet AI Agent. Calls run directly from your browser using your unlocked Encrypted Vault key, and every action runs through the typed action registry. Destructive actions always ask for confirmation first.',
     },
   ]);
   const [inputValue, setInputValue] = useState('');
   const [loading, setLoading] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-
-  // Sync BYOK keys when drawer opens or updates
-  useEffect(() => {
-    if (isOpen) {
-      const current = getByokKeys();
-      setByok(current);
-      setSelectedProvider(current.aiProvider || 'gemini');
-      const defaultMod =
-        (current.aiProvider === 'gemini'
-          ? current.geminiModel
-          : current.aiProvider === 'openrouter'
-          ? current.openrouterModel
-          : current.mistralModel) || PROVIDER_LABELS[current.aiProvider || 'gemini'].defaultModel;
-      setSelectedModel(defaultMod);
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    const handleByokUpdate = (e: Event) => {
-      const custom = e as CustomEvent<ByokKeys>;
-      if (custom.detail) {
-        setByok(custom.detail);
-        setSelectedProvider(custom.detail.aiProvider || 'gemini');
-      }
-    };
-    window.addEventListener(BYOK_CHANGED_EVENT, handleByokUpdate);
-    return () => window.removeEventListener(BYOK_CHANGED_EVENT, handleByokUpdate);
-  }, []);
 
   const notify = (msg: string) => {
     setNotification(msg);
@@ -135,50 +123,97 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  // Active key for current provider
-  const activeKey =
-    selectedProvider === 'gemini'
-      ? byok.geminiKey?.trim()
-      : selectedProvider === 'openrouter'
-      ? byok.openrouterKey?.trim()
-      : byok.mistralKey?.trim();
+  const isKeyUnlocked = isVaultUnlocked(selectedProvider) && Boolean(getUnlockedKey(selectedProvider));
 
-  const isKeyConfigured = Boolean(activeKey && activeKey.length > 0);
-
-  const handleProviderChange = (newProvider: AIProvider) => {
+  const handleProviderChange = (newProvider: VaultAIProvider) => {
     setSelectedProvider(newProvider);
-    const defaultMod =
-      (newProvider === 'gemini'
-        ? byok.geminiModel
-        : newProvider === 'openrouter'
-        ? byok.openrouterModel
-        : byok.mistralModel) || PROVIDER_LABELS[newProvider].defaultModel;
-    setSelectedModel(defaultMod);
-    saveByokKeys({ aiProvider: newProvider });
-    setShowQuickKeyInput(false);
+    setSelectedModel(VAULT_PROVIDER_META[newProvider].defaultModel);
   };
 
-  const handleSaveQuickKey = () => {
-    const trimmed = quickKeyVal.trim();
-    if (!trimmed) return;
-    saveByokKeys({
-      aiProvider: selectedProvider,
-      ...(selectedProvider === 'gemini' ? { geminiKey: trimmed } : {}),
-      ...(selectedProvider === 'openrouter' ? { openrouterKey: trimmed } : {}),
-      ...(selectedProvider === 'mistral' ? { mistralKey: trimmed } : {}),
-    });
-    setQuickKeyVal('');
-    setShowQuickKeyInput(false);
-    notify(`Saved ${PROVIDER_LABELS[selectedProvider].name} API key!`);
+  const handleUndoLog = (messageId: string, logId: string) => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== messageId || !m.actionLogs) return m;
+        return {
+          ...m,
+          actionLogs: m.actionLogs.map((l) => {
+            if (l.id !== logId || l.undone || !l.undo) return l;
+            l.undo();
+            return { ...l, undone: true, text: `${l.text} (undone)` };
+          }),
+        };
+      })
+    );
+    notify('Reverted action');
+  };
+
+  const handleConfirmDestructive = async (
+    messageId: string,
+    confirmId: string,
+    confirmed: boolean
+  ) => {
+    const targetMsg = messages.find((m) => m.id === messageId);
+    const entry = targetMsg?.pendingConfirmations?.find((p) => p.id === confirmId);
+    if (!entry || entry.status !== 'pending') return;
+
+    if (!confirmed) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                pendingConfirmations: m.pendingConfirmations?.map((p) =>
+                  p.id === confirmId ? { ...p, status: 'cancelled' } : p
+                ),
+                actionLogs: [
+                  ...(m.actionLogs || []),
+                  { id: `log_${Date.now()}`, text: `Cancelled ${entry.action.name}`, ok: true },
+                ],
+              }
+            : m
+        )
+      );
+      return;
+    }
+
+    if (!agentHooks) return;
+    const outcome = await executeAgentAction(entry.action, agentHooks, { confirmed: true });
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? {
+              ...m,
+              pendingConfirmations: m.pendingConfirmations?.map((p) =>
+                p.id === confirmId ? { ...p, status: 'confirmed' } : p
+              ),
+              actionLogs: [
+                ...(m.actionLogs || []),
+                {
+                  id: `log_${Date.now()}`,
+                  text: outcome.logLine,
+                  ok: outcome.ok,
+                  undo: outcome.undo,
+                },
+              ],
+            }
+          : m
+      )
+    );
+    notify(outcome.logLine);
   };
 
   const handleSendMessage = async (textToSend?: string) => {
     const text = (textToSend || inputValue).trim();
     if (!text || loading) return;
 
-    if (!isKeyConfigured) {
-      setShowQuickKeyInput(true);
-      notify(`Please enter your ${PROVIDER_LABELS[selectedProvider].name} API Key first.`);
+    if (!user) {
+      notify('Sign in before running AI Agent jobs.');
+      return;
+    }
+
+    if (!isKeyUnlocked) {
+      notify(`Unlock ${VAULT_PROVIDER_META[selectedProvider].name} in Settings first.`);
+      onOpenSettings?.();
       return;
     }
 
@@ -206,49 +241,85 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
         totalOdds: s.totalOdds,
       }));
 
-      const res = await fetch('/api/ai-agent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const jobRes = await runPreparedBrowserAiJob({
+        kind: 'agent',
+        provider: selectedProvider,
+        model: selectedModel,
+        prepareBody: {
           messages: history,
           activeSlip,
           savedSlips: savedSummary,
           availableMatches: availableMatches.slice(0, 40),
-          userApiKey: activeKey,
-          provider: selectedProvider,
-          model: selectedModel,
-        }),
+          guardrails,
+          customTemplates: customTemplates.map((t) => ({ id: t.id, name: t.name })),
+        },
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to reach AI agent');
+      if (!jobRes.ok) {
+        throw new Error(jobRes.error);
+      }
+
+      const data = jobRes.data as {
+        reply?: string;
+        proposedPicks?: SelectedPick[];
+        actions?: ValidatedAgentAction[];
+        rejectedActions?: { name: string; reason: string }[];
+        droppedByGuardrails?: number;
+      };
+
+      const actionLogs: ActionLogEntry[] = [];
+      const pendingConfirmations: PendingConfirmEntry[] = [];
+
+      if (Array.isArray(data.actions) && agentHooks) {
+        for (let i = 0; i < data.actions.length; i++) {
+          const act = data.actions[i];
+          const res = await executeAgentAction(act, agentHooks, { confirmed: false });
+          if (res.requiresConfirmation) {
+            pendingConfirmations.push({
+              id: `confirm_${Date.now()}_${i}`,
+              action: act,
+              status: 'pending',
+            });
+          } else {
+            actionLogs.push({
+              id: `log_${Date.now()}_${i}`,
+              text: res.logLine,
+              ok: res.ok,
+              undo: res.undo,
+            });
+          }
+        }
+      }
+
+      if (Array.isArray(data.rejectedActions)) {
+        for (let i = 0; i < data.rejectedActions.length; i++) {
+          const rej = data.rejectedActions[i];
+          actionLogs.push({
+            id: `rej_${Date.now()}_${i}`,
+            text: `Blocked ${rej.name}: ${rej.reason}`,
+            ok: false,
+          });
+        }
+      }
+
+      if ((data.droppedByGuardrails || 0) > 0) {
+        actionLogs.push({
+          id: `grd_${Date.now()}`,
+          text: `${data.droppedByGuardrails} proposed picks removed by guardrails`,
+          ok: true,
+        });
       }
 
       const botMsg: Message = {
         id: `assistant_${Date.now()}`,
         role: 'assistant',
-        content: data.reply || 'Here is what I found for you:',
-        proposedPicks: data.data?.proposedPicks || [],
-        action: data.data?.action || 'none',
-        slipNameToSave: data.data?.slipNameToSave,
-        confidenceScore: data.data?.confidenceScore,
+        content: data.reply || 'Done.',
+        proposedPicks: Array.isArray(data.proposedPicks) ? data.proposedPicks : [],
+        actionLogs,
+        pendingConfirmations,
       };
 
       setMessages((prev) => [...prev, botMsg]);
-
-      // If agent triggered save_slip automatically
-      if (data.data?.action === 'save_slip' && data.data?.slipNameToSave) {
-        const toSave =
-          data.data?.proposedPicks && data.data.proposedPicks.length > 0
-            ? data.data.proposedPicks
-            : activeSlip;
-        if (toSave.length > 0 && user) {
-          saveBetslip(data.data.slipNameToSave, toSave);
-          onRefreshSavedSlips?.();
-          notify(`Saved "${data.data.slipNameToSave}" to your betslips!`);
-        }
-      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error talking to AI agent';
       setMessages((prev) => [
@@ -256,7 +327,7 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
         {
           id: `err_${Date.now()}`,
           role: 'assistant',
-          content: `⚠️ ${msg}`,
+          content: msg,
           isError: true,
         },
       ]);
@@ -267,7 +338,7 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
 
   const handleSavePicksAsSlip = (picks: SelectedPick[], customName?: string) => {
     if (!user) {
-      notify('Please sign in to save betslips to your account.');
+      notify('Please sign in to save betslips.');
       return;
     }
     const name =
@@ -275,7 +346,7 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
       `AI Acca - ${picks.length} Matches (${calculateAccumulatorOdds(picks)}x)`;
     saveBetslip(name, picks);
     onRefreshSavedSlips?.();
-    notify(`Saved "${name}" successfully to your account!`);
+    notify(`Saved "${name}" successfully!`);
   };
 
   return (
@@ -284,7 +355,7 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
         className="relative w-full max-w-lg h-full bg-[#0b111e] border-l border-slate-800 shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Drawer Header */}
+        {/* Header */}
         <div className="p-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 p-0.5 shadow-md shadow-emerald-500/20">
@@ -296,22 +367,35 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
               <div className="flex items-center gap-2">
                 <h3 className="text-sm font-bold text-white">LottoBet AI Agent</h3>
                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                  BYOK Engine
+                  27 Actions
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Discuss, build, and save accumulators with your model of choice
+                Browser-only LLM calls + typed action registry
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1">
+            {isKeyUnlocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  lockVault(selectedProvider);
+                  notify(`Locked ${VAULT_PROVIDER_META[selectedProvider].name}`);
+                }}
+                className="p-1.5 rounded-lg text-amber-300 hover:bg-slate-800 transition-colors"
+                title="Lock AI key in memory"
+              >
+                <Lock className="w-4 h-4" />
+              </button>
+            )}
             {onOpenSettings && (
               <button
                 type="button"
                 onClick={onOpenSettings}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-                title="Open BYOK Settings"
+                title="Open AI Key Vault Settings"
               >
                 <Settings className="w-4 h-4" />
               </button>
@@ -319,18 +403,16 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (confirm('Clear chat conversation?')) {
-                  setMessages([
-                    {
-                      id: 'welcome',
-                      role: 'assistant',
-                      content: 'Conversation reset. What accumulator strategy would you like to explore?',
-                    },
-                  ]);
-                }
+                setMessages([
+                  {
+                    id: 'welcome',
+                    role: 'assistant',
+                    content: 'Conversation reset. What SportyBet strategy or filter action should I run?',
+                  },
+                ]);
               }}
               className="p-1.5 rounded-lg text-slate-500 hover:text-slate-300 hover:bg-slate-800 transition-colors"
-              title="Clear chat"
+              title="Reset chat"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -344,140 +426,76 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
           </div>
         </div>
 
-        {/* MODEL PROVIDER SELECTOR STRIP (Requested Feature) */}
+        {/* Provider Strip */}
         <div className="bg-slate-950 px-4 py-2.5 border-b border-slate-800/90 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-              <Cpu className="w-3.5 h-3.5 text-emerald-400" /> Active Model Provider:
+              <Cpu className="w-3.5 h-3.5 text-emerald-400" /> Provider:
             </span>
-
             <div className="flex items-center gap-1.5">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  isKeyConfigured ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                  isKeyUnlocked ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
                 }`}
               />
-              <span className={`text-[11px] font-semibold ${isKeyConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {isKeyConfigured ? 'Key Configured' : 'Key Missing'}
+              <span className={`text-[11px] font-semibold ${isKeyUnlocked ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {isKeyUnlocked ? 'Vault Unlocked' : 'Vault Locked'}
               </span>
             </div>
           </div>
 
-          {/* Provider Buttons */}
-          <div className="grid grid-cols-3 gap-1.5">
-            {(['gemini', 'openrouter', 'mistral'] as AIProvider[]).map((p) => {
+          <div className="grid grid-cols-4 gap-1">
+            {PROVIDERS.map((p) => {
               const active = selectedProvider === p;
-              const hasKey = Boolean(
-                p === 'gemini'
-                  ? byok.geminiKey?.trim()
-                  : p === 'openrouter'
-                  ? byok.openrouterKey?.trim()
-                  : byok.mistralKey?.trim()
-              );
-
+              const unlocked = isVaultUnlocked(p);
               return (
                 <button
                   key={p}
                   type="button"
                   onClick={() => handleProviderChange(p)}
-                  className={`py-1.5 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-between border ${
+                  className={`py-1 px-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-between border ${
                     active
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60 shadow-sm'
-                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800'
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
                   }`}
                 >
-                  <span className="truncate">{PROVIDER_LABELS[p].name}</span>
-                  {hasKey ? (
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 ml-1" />
-                  ) : (
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400/80 shrink-0 ml-1" />
-                  )}
+                  <span className="truncate">{VAULT_PROVIDER_META[p].name.split(' ')[0]}</span>
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ml-1 ${
+                      unlocked ? 'bg-emerald-400' : 'bg-slate-600'
+                    }`}
+                  />
                 </button>
               );
             })}
           </div>
 
-          {/* Model Selection Dropdown & Key Quick Action */}
           <div className="flex items-center gap-2 pt-0.5">
-            <div className="flex-1 relative">
-              <select
-                value={selectedModel}
-                onChange={(e) => {
-                  setSelectedModel(e.target.value);
-                  if (selectedProvider === 'gemini') saveByokKeys({ geminiModel: e.target.value });
-                  else if (selectedProvider === 'openrouter') saveByokKeys({ openrouterModel: e.target.value });
-                  else saveByokKeys({ mistralModel: e.target.value });
-                }}
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500"
-              >
-                {POPULAR_MODELS[selectedProvider].map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <select
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+              className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500"
+            >
+              {VAULT_PROVIDER_META[selectedProvider].models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
 
-            {!isKeyConfigured && (
-              <button
-                type="button"
-                onClick={() => setShowQuickKeyInput(!showQuickKeyInput)}
-                className="px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center gap-1 shrink-0"
-              >
-                <Key className="w-3 h-3" />
-                <span>+ Set Key</span>
-              </button>
-            )}
-
-            {isKeyConfigured && onOpenSettings && (
+            {!isKeyUnlocked && onOpenSettings && (
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="px-2 py-1 text-[11px] text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-md"
-                title="Manage keys in Settings"
+                className="px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center gap-1 shrink-0"
               >
-                Settings
+                <Lock className="w-3 h-3" />
+                <span>Unlock in Settings</span>
               </button>
             )}
           </div>
-
-          {/* Quick Key Entry Dropdown (if missing or requested) */}
-          {showQuickKeyInput && (
-            <div className="p-2.5 bg-slate-900 rounded-lg border border-amber-500/40 space-y-2 animate-in fade-in">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-amber-300">
-                  Enter {PROVIDER_LABELS[selectedProvider].name} Key:
-                </span>
-                <a
-                  href={PROVIDER_LABELS[selectedProvider].getUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-emerald-400 hover:underline text-[10px]"
-                >
-                  Get Key ↗
-                </a>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="password"
-                  value={quickKeyVal}
-                  onChange={(e) => setQuickKeyVal(e.target.value)}
-                  placeholder={`Paste ${selectedProvider} API key...`}
-                  className="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-500"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveQuickKey}
-                  className="px-2.5 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded text-xs shrink-0"
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
-        {/* Notification Banner */}
         {notification && (
           <div className="px-4 py-2 bg-emerald-500/15 border-b border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
@@ -485,14 +503,12 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
           </div>
         )}
 
-        {/* Messages List Area */}
+        {/* Messages */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {messages.map((m) => (
             <div
               key={m.id}
-              className={`flex gap-3 text-xs ${
-                m.role === 'user' ? 'justify-end' : 'justify-start'
-              }`}
+              className={`flex gap-3 text-xs ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
             >
               {m.role === 'assistant' && (
                 <div
@@ -511,13 +527,82 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
                   m.role === 'user'
                     ? 'bg-emerald-500 text-slate-950 font-medium rounded-tr-none shadow-md'
                     : m.isError
-                    ? 'bg-rose-950/40 text-rose-200 border border-rose-500/30 rounded-tl-none shadow-sm'
-                    : 'bg-slate-900 text-slate-200 border border-slate-800 rounded-tl-none shadow-sm'
+                    ? 'bg-rose-950/40 text-rose-200 border border-rose-500/30 rounded-tl-none'
+                    : 'bg-slate-900 text-slate-200 border border-slate-800 rounded-tl-none'
                 }`}
               >
                 <div className="whitespace-pre-wrap leading-relaxed">{m.content}</div>
 
-                {/* If message is error, provide action button */}
+                {/* Action Execution Logs with Undo */}
+                {m.actionLogs && m.actionLogs.length > 0 && (
+                  <div className="space-y-1 pt-2 border-t border-slate-800/80">
+                    {m.actionLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className={`flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] ${
+                          log.ok
+                            ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
+                            : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
+                        }`}
+                      >
+                        <span>{log.text}</span>
+                        {log.undo && !log.undone && (
+                          <button
+                            type="button"
+                            onClick={() => handleUndoLog(m.id, log.id)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-semibold shrink-0"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            <span>Undo</span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Destructive Action Confirmation Cards */}
+                {m.pendingConfirmations && m.pendingConfirmations.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                    {m.pendingConfirmations.map((c) => (
+                      <div
+                        key={c.id}
+                        className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] space-y-2"
+                      >
+                        <div className="flex items-start gap-2 text-amber-200">
+                          <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                          <div>
+                            <p className="font-bold">Confirm {c.action.name}</p>
+                            <p className="text-slate-300">{c.action.description}</p>
+                          </div>
+                        </div>
+                        {c.status === 'pending' ? (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmDestructive(m.id, c.id, true)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-bold text-[11px]"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmDestructive(m.id, c.id, false)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-[11px]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] font-mono text-slate-400 uppercase">
+                            {c.status}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {m.isError && onOpenSettings && (
                   <button
                     type="button"
@@ -525,17 +610,15 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-bold rounded text-[11px] border border-rose-500/40 mt-1"
                   >
                     <Settings className="w-3 h-3" />
-                    <span>Open BYOK Settings to verify key</span>
+                    <span>Open AI Key Vault</span>
                   </button>
                 )}
 
-                {/* Proposed Picks Card */}
                 {m.proposedPicks && m.proposedPicks.length > 0 && (
                   <div className="mt-2 pt-2 border-t border-slate-800/80 space-y-2">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-bold text-emerald-400 flex items-center gap-1">
-                        <Sparkles className="w-3 h-3" /> Proposed Accumulator (
-                        {m.proposedPicks.length} matches)
+                        <Sparkles className="w-3 h-3" /> Proposed Accumulator ({m.proposedPicks.length} matches)
                       </span>
                       <span className="font-mono text-slate-400">
                         Total:{' '}
@@ -557,9 +640,7 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
                             </span>
                             <div className="text-[10px] text-slate-400 truncate">
                               {pick.marketName}:{' '}
-                              <span className="text-emerald-400 font-bold">
-                                {pick.pick}
-                              </span>
+                              <span className="text-emerald-400 font-bold">{pick.pick}</span>
                             </div>
                           </div>
                           <span className="font-mono font-bold text-white shrink-0 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-700">
@@ -569,12 +650,11 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
                       ))}
                     </div>
 
-                    {/* Action buttons on proposed picks */}
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       <button
                         type="button"
                         onClick={() => onLoadSlip(m.proposedPicks!)}
-                        className="flex-1 py-1.5 px-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg transition-all flex items-center justify-center gap-1 text-[11px] shadow-sm"
+                        className="flex-1 py-1.5 px-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg transition-all flex items-center justify-center gap-1 text-[11px]"
                       >
                         <ArrowRight className="w-3 h-3" /> Replace Slip
                       </button>
@@ -590,7 +670,6 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
                           type="button"
                           onClick={() => handleSavePicksAsSlip(m.proposedPicks!)}
                           className="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-emerald-400 font-semibold rounded-lg transition-all flex items-center justify-center gap-1 text-[11px]"
-                          title="Save this accumulator"
                         >
                           <BookmarkPlus className="w-3 h-3" /> Save Slip
                         </button>
@@ -616,7 +695,7 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
               <div className="bg-slate-900 border border-slate-800 rounded-2xl rounded-tl-none p-3.5 flex items-center gap-2 text-slate-400">
                 <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
                 <span>
-                  Querying {PROVIDER_LABELS[selectedProvider].name} ({selectedModel})...
+                  Running {VAULT_PROVIDER_META[selectedProvider].name} ({selectedModel}) in browser...
                 </span>
               </div>
             </div>
@@ -625,7 +704,7 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Quick Prompts Carousel */}
+        {/* Quick Prompts */}
         <div className="px-4 py-2 border-t border-slate-800/80 bg-slate-950/60 overflow-x-auto whitespace-nowrap flex gap-1.5 no-scrollbar">
           {QUICK_PROMPTS.map((prompt, idx) => (
             <button
@@ -640,7 +719,7 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
           ))}
         </div>
 
-        {/* Input Bar */}
+        {/* Input */}
         <div className="p-3 bg-slate-900 border-t border-slate-800">
           <form
             onSubmit={(e) => {
@@ -654,16 +733,16 @@ export const AiAgentDrawer: React.FC<AiAgentDrawerProps> = ({
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               placeholder={
-                isKeyConfigured
-                  ? `Ask ${PROVIDER_LABELS[selectedProvider].name} about fixtures, odds, or accas...`
-                  : `Please configure ${PROVIDER_LABELS[selectedProvider].name} API key above...`
+                isKeyUnlocked
+                  ? `Ask ${VAULT_PROVIDER_META[selectedProvider].name} about fixtures, strategies, or actions...`
+                  : 'Unlock your Encrypted Vault in Settings to chat...'
               }
-              className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
+              className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
             />
             <button
               type="submit"
               disabled={!inputValue.trim() || loading}
-              className="p-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 text-slate-950 disabled:text-slate-600 rounded-xl transition-all shadow-md active:scale-95 shrink-0"
+              className="p-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 text-slate-950 disabled:text-slate-600 rounded-xl transition-all shrink-0"
             >
               <Send className="w-4 h-4" />
             </button>

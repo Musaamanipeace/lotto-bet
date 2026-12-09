@@ -1,9 +1,4 @@
-export type BookieId =
-  | 'sportybet:ke'
-  | 'betpawa:ke'
-  | '1xbet:ke'
-  | 'mozzart:ke'
-  | 'sportpesa:ke';
+export type BookieId = 'sportybet:ke';
 
 export interface H2HMatch {
   date: string;
@@ -30,10 +25,24 @@ export interface GameMarkets {
   btts?: { pick: 'GG' | 'NG' | 'NGG' | string; odd: number }[];
 }
 
+export type MarketPeriod = 'ft' | 'q1' | 'q2' | 'q3' | 'q4' | 'h1' | 'h2';
+
+export type MarketKind =
+  | 'match_winner'
+  | 'double_chance'
+  | 'over_under'
+  | 'btts'
+  | 'team_total'
+  | 'handicap'
+  | 'set_winner'
+  | null;
+
 export interface SportyBetOutcome {
   outcomeId: string;
   name: string;
   odd: number;
+  impliedProb?: number | null;
+  isActive?: boolean;
 }
 
 export interface SportyBetMarket {
@@ -41,11 +50,59 @@ export interface SportyBetMarket {
   name: string;
   specifier: string | null;
   outcomes: SportyBetOutcome[];
+  sport?: Sport;
+  kind?: MarketKind;
+  period?: MarketPeriod;
+  signalOnly?: boolean;
+  rejectReason?: string;
+}
+
+export type Sport = 'football' | 'tennis' | 'basketball';
+
+export interface ParsedSportMarket {
+  sport: Sport;
+  marketId: string;
+  desc: string;
+  kind: MarketKind;
+  period: MarketPeriod;
+  signalOnly: boolean;
+  specifier: string | null;
+  specifierMap: Record<string, string>;
+  line: number | null;
+  quarterNr?: number;
+  setNr?: number;
+  hcp?: string;
+  outcomes: {
+    outcomeId: string;
+    label: string;
+    odd: number;
+    isActive: boolean;
+    impliedProb: number | null;
+  }[];
+  marginFreePair: boolean;
+  rejectReason?: string;
+}
+
+export interface SportFetchSummary {
+  sport: Sport;
+  sportId: string;
+  ok: boolean;
+  count: number;
+  droppedMismatches: number;
+  error?: string;
+}
+
+export interface SportLeagues {
+  football: string[];
+  tennis: string[];
+  basketball: string[];
+  all: { sport: Sport; league: string }[];
 }
 
 export interface StandardGame {
   id: string;
   eventId?: string;
+  sport?: Sport;
   homeTeam: string;
   awayTeam: string;
   league: string;
@@ -56,15 +113,61 @@ export interface StandardGame {
   markets: GameMarkets;
   companyOdds?: Partial<Record<BookieId, GameMarkets>>;
   sportyMarkets?: SportyBetMarket[];
+  parsedMarkets?: ParsedSportMarket[];
+  rejectedMarkets?: ParsedSportMarket[];
   cashoutAvailable?: boolean;
   h2hRecent5?: H2HMatch[];
   abnormalOddsFlag?: boolean;
   insights?: MatchInsights;
 }
 
+export interface SubState {
+  enabled: boolean;
+  low: number;
+  high: number;
+}
+
+export interface CardState {
+  enabled?: boolean;
+  subs: Record<string, SubState>;
+  lineMin?: number;
+  lineMax?: number;
+}
+
+export interface SportFilter {
+  enabled: boolean;
+  cards: Record<string, CardState>;
+}
+
+export interface FilterStateV2 {
+  selectedCompany: 'ALL' | BookieId;
+  cashoutOnly: boolean;
+  timeframeHours: number | null;
+  pickCount: number;
+  searchQuery: string;
+  selectedLeague: string;
+  requireFullMarketData: boolean;
+  pickingStrategy?: 'ai' | 'random';
+  sports: Record<Sport, SportFilter>;
+  filterVersion: 2;
+}
+
+export interface FilterTemplate {
+  id: string;
+  name: string;
+  isDefault?: boolean;
+  filter: FilterStateV2;
+  updatedAt?: string;
+  localOnly?: boolean;
+  unsynced?: boolean;
+}
+
+export type StrategyId = 'autonomous' | 'barbell' | 'best_per_game';
+
 export interface SelectedPick {
   gameId: string;
   eventId?: string;
+  sport?: Sport;
   homeTeam: string;
   awayTeam: string;
   league: string;
@@ -76,6 +179,15 @@ export interface SelectedPick {
   outcomeId?: string;
   specifier?: string | null;
   bookie?: BookieId;
+  period?: MarketPeriod;
+  line?: number | null;
+  cardKey?: string;
+  subKey?: string;
+  impliedProb?: number | null;
+  locked?: boolean;
+  greyed?: boolean;
+  manualScore?: { homeScore: number; awayScore: number };
+  manualStatus?: 'WON' | 'LOST' | 'VOID';
 }
 
 export interface FilterCriteria {
@@ -142,6 +254,7 @@ export interface SavedBetslip {
 }
 
 export type AIProvider = 'gemini' | 'openrouter' | 'mistral';
+export type VaultAIProvider = 'gemini' | 'openrouter' | 'mistral' | 'anthropic';
 
 export interface ByokKeys {
   aiProvider: AIProvider;

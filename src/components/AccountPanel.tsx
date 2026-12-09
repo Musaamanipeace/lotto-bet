@@ -7,7 +7,6 @@ import {
   registerUser,
   signInUser,
   signOutUser,
-  updateCurrentUser,
   listSavedSlips,
   saveBetslip,
   updateSavedSlip,
@@ -15,6 +14,7 @@ import {
   deleteAllSavedSlips,
   appendToBetslip,
 } from '@/lib/storage';
+import { lockVault } from '@/lib/key-vault';
 import { LogIn, LogOut, Save, Trash2, User, KeyRound, Archive, Edit2, Copy, PlusCircle, Loader2, Check, X } from 'lucide-react';
 
 interface AccountPanelProps {
@@ -69,35 +69,80 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({
 
   const handleRegister = async () => {
     setSaving(true);
-    const r = await registerUser(username, password);
-    setMsg(r.ok ? 'Account created — signed in.' : r.error);
-    refresh();
-    setSaving(false);
+    try {
+      const serverRes = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.trim().toLowerCase(), password }),
+      }).catch(() => null);
+      const data = serverRes ? await serverRes.json().catch(() => null) : null;
+      if (serverRes && serverRes.ok && data?.ok && data.user) {
+        const nextUser: UserProfile = {
+          username: data.user.username,
+          passwordHash: '',
+          createdAt: data.user.createdAt || new Date().toISOString(),
+        };
+        setUser(nextUser);
+        onUserChange?.(nextUser);
+        setSlips(listSavedSlips(nextUser.username));
+        setMsg('Account created — signed in.');
+        return;
+      }
+      if (serverRes?.status === 503) {
+        const r = await registerUser(username, password);
+        setMsg(r.ok ? 'Account created locally (database not configured).' : r.error);
+        refresh();
+        return;
+      }
+      setMsg(data?.error || 'Failed to register.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSignIn = async () => {
     setSaving(true);
-    const r = await signInUser(username, password);
-    setMsg(r.ok ? 'Signed in.' : r.error);
-    refresh();
-    setSaving(false);
+    try {
+      const serverRes = await fetch('/api/auth/signin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.trim().toLowerCase(), password }),
+      }).catch(() => null);
+      const data = serverRes ? await serverRes.json().catch(() => null) : null;
+      if (serverRes && serverRes.ok && data?.ok && data.user) {
+        const nextUser: UserProfile = {
+          username: data.user.username,
+          passwordHash: '',
+          createdAt: data.user.createdAt || new Date().toISOString(),
+        };
+        setUser(nextUser);
+        onUserChange?.(nextUser);
+        setSlips(listSavedSlips(nextUser.username));
+        setMsg('Signed in.');
+        return;
+      }
+      if (serverRes?.status === 503) {
+        const r = await signInUser(username, password);
+        setMsg(r.ok ? 'Signed in locally (database not configured).' : r.error);
+        refresh();
+        return;
+      }
+      setMsg(data?.error || 'Invalid credentials.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
+    await fetch('/api/auth/signout', { method: 'POST' }).catch(() => null);
+    lockVault();
     signOutUser();
     setMsg('Signed out.');
     refresh();
   };
 
   const handleSaveKeys = () => {
-    const u = updateCurrentUser({
-      llmApiKey: apiKey.trim() || undefined,
-      llmProvider: provider,
-      llmModel: model.trim() || undefined,
-      llmBaseUrl: baseUrl.trim() || undefined,
-    });
-    setMsg(u ? 'AI settings saved in this browser only.' : 'Sign in first.');
-    refresh();
+    setMsg('AI keys are managed in Settings -> AI Key (Encrypted Vault).');
   };
 
   const handleSaveSlip = () => {

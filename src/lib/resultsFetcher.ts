@@ -20,16 +20,18 @@ export type LegResultStatus = 'WON' | 'LOST' | 'PENDING' | 'VOID';
 
 export interface LegEvaluationResult {
   status: LegResultStatus;
-  explanation: string;
+  hasRealScore: boolean;
+  manual?: boolean;
   result?: MatchResult;
 }
 
 export interface SlipEvaluationResult {
   slipId: string;
-  status: 'WON' | 'LOST' | 'PENDING';
+  status: 'WON' | 'LOST' | 'PENDING' | 'VOID';
   legsWon: number;
   legsLost: number;
   legsPending: number;
+  legsVoid: number;
   legs: {
     pick: SelectedPick;
     evaluation: LegEvaluationResult;
@@ -38,19 +40,14 @@ export interface SlipEvaluationResult {
 
 const THESPORTSDB_KEY = process.env.THESPORTSDB_API_KEY || '3';
 const THESPORTSDB_BASE = `https://www.thesportsdb.com/api/v1/json/${THESPORTSDB_KEY}`;
+const MAX_DATES_PER_RUN = 5;
 
-/**
- * Normalizes string for fuzzy match comparison
- */
 function cleanTeam(name: string): string {
   return normalizeTeamName(name)
     .replace(/\b(fc|cf|afc|sc|ac|bk|fk|if|club|united|city|town)\b/g, '')
     .replace(/[^a-z0-9]/g, '');
 }
 
-/**
- * Checks if two team names refer to the same team
- */
 function teamsMatch(nameA: string, nameB: string): boolean {
   const a = cleanTeam(nameA);
   const b = cleanTeam(nameB);
@@ -61,15 +58,47 @@ function teamsMatch(nameA: string, nameB: string): boolean {
 }
 
 /**
- * Fetch soccer match results for a given date from free credible sources (TheSportsDB & ESPN)
+ * Extract unique YYYY-MM-DD kickoff dates from picks, capped to respect daily API quota.
  */
-export async function fetchResultsForDate(dateStr?: string): Promise<{
+export function extractUniqueKickoffDates(
+  picks: SelectedPick[],
+  maxDates: number = MAX_DATES_PER_RUN
+): string[] {
+  const seen = new Set<string>();
+  const dates: string[] = [];
+  const sorted = [...picks].sort((a, b) => {
+    const ta = new Date(a.kickoffTime).getTime();
+    const tb = new Date(b.kickoffTime).getTime();
+    return (isNaN(tb) ? 0 : tb) - (isNaN(ta) ? 0 : ta);
+  });
+
+  for (const p of sorted) {
+    if (!p.kickoffTime) continue;
+    const d = new Date(p.kickoffTime);
+    if (isNaN(d.getTime())) continue;
+    const ymd = d.toISOString().split('T')[0];
+    if (!seen.has(ymd)) {
+      seen.add(ymd);
+      dates.push(ymd);
+      if (dates.length >= maxDates) break;
+    }
+  }
+  return dates;
+}
+
+/**
+ * Fetch football match results from API-Football (if configured) + TheSportsDB & ESPN real feeds.
+ * Never fabricates or synthesizes scores.
+ */
+export async function fetchResultsForDate(
+  dateStr?: string,
+  fetcher: typeof fetch = fetch
+): Promise<{
   success: boolean;
   date: string;
   source: string;
   results: MatchResult[];
 }> {
-  // Default to yesterday in UTC
   let targetDate = dateStr;
   if (!targetDate) {
     const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -77,11 +106,69 @@ export async function fetchResultsForDate(dateStr?: string): Promise<{
   }
 
   const results: MatchResult[] = [];
+  const apiFootballKey = process.env.API_FOOTBALL_KEY || process.env.FOOTBALL_API_KEY || '';
+
+  // 0. Optional API-Football real fixtures endpoint when key is configured
+  if (apiFootballKey) {
+    try {
+      const afUrl = `https://v3.football.api-sports.io/fixtures?date=${encodeURIComponent(targetDate)}`;
+      const res = await fetcher(afUrl, {
+        headers: {
+          'x-apisports-key': apiFootballKey,
+          Accept: 'application/json',
+        },
+        next: { revalidate: 300 },
+      } as RequestInit & { next?: { revalidate?: number } });
+
+      if (res.ok) {
+        const data = await res.json();
+        const fixtures = Array.isArray(data?.response) ? data.response : [];
+        for (const f of fixtures) {
+          const shortStatus = String(f?.fixture?.status?.short || '');
+          const homeScore = typeof f?.goals?.home === 'number' ? f.goals.home : null;
+          const awayScore = typeof f?.goals?.away === 'number' ? f.goals.away : null;
+          const isFinished = ['FT', 'AET', 'PEN'].includes(shortStatus);
+          const isVoid = ['PST', 'CANC', 'ABD'].includes(shortStatus);
+
+          let winner: '1' | 'X' | '2' | null = null;
+          let totalGoals: number | null = null;
+          let btts: boolean | null = null;
+          if (homeScore !== null && awayScore !== null) {
+            totalGoals = homeScore + awayScore;
+            btts = homeScore > 0 && awayScore > 0;
+            winner = homeScore > awayScore ? '1' : homeScore < awayScore ? '2' : 'X';
+          }
+
+          results.push({
+            id: `af-${f?.fixture?.id ?? results.length}`,
+            homeTeam: f?.teams?.home?.name || 'Home',
+            awayTeam: f?.teams?.away?.name || 'Away',
+            league: f?.league?.name || 'Football',
+            date: f?.fixture?.date || `${targetDate}T00:00:00`,
+            status: isVoid
+              ? shortStatus === 'PST'
+                ? 'POSTPONED'
+                : 'CANCELLED'
+              : isFinished
+              ? 'FINISHED'
+              : 'IN_PLAY',
+            homeScore,
+            awayScore,
+            winner,
+            totalGoals,
+            btts,
+            source: 'API-Football',
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Error fetching from API-Football:', err);
+    }
+  }
 
   try {
-    // 1. TheSportsDB free eventsday endpoint
-    const url = `${THESPORTSDB_BASE}/eventsday.php?d=${targetDate}&s=Soccer`;
-    const res = await fetch(url, {
+    const url = `${THESPORTSDB_BASE}/eventsday.php?d=${encodeURIComponent(targetDate)}&s=Soccer`;
+    const res = await fetcher(url, {
       headers: { Accept: 'application/json' },
       next: { revalidate: 300 },
     } as RequestInit & { next?: { revalidate?: number } });
@@ -90,9 +177,18 @@ export async function fetchResultsForDate(dateStr?: string): Promise<{
       const data = await res.json();
       if (Array.isArray(data?.events)) {
         for (const ev of data.events) {
-          const homeScore = ev.intHomeScore !== null && ev.intHomeScore !== '' ? parseInt(ev.intHomeScore, 10) : null;
-          const awayScore = ev.intAwayScore !== null && ev.intAwayScore !== '' ? parseInt(ev.intAwayScore, 10) : null;
-          const isFinished = ev.strStatus === 'Match Finished' || ev.strStatus === 'FT' || (homeScore !== null && awayScore !== null);
+          const homeScore =
+            ev.intHomeScore !== null && ev.intHomeScore !== ''
+              ? parseInt(ev.intHomeScore, 10)
+              : null;
+          const awayScore =
+            ev.intAwayScore !== null && ev.intAwayScore !== ''
+              ? parseInt(ev.intAwayScore, 10)
+              : null;
+          const isFinished =
+            ev.strStatus === 'Match Finished' ||
+            ev.strStatus === 'FT' ||
+            (homeScore !== null && awayScore !== null);
 
           let winner: '1' | 'X' | '2' | null = null;
           let totalGoals: number | null = null;
@@ -112,13 +208,17 @@ export async function fetchResultsForDate(dateStr?: string): Promise<{
             awayTeam: ev.strAwayTeam || 'Away',
             league: ev.strLeague || 'International',
             date: ev.strTimestamp || `${targetDate}T00:00:00`,
-            status: isFinished ? 'FINISHED' : (ev.strStatus === 'Postponed' ? 'POSTPONED' : 'IN_PLAY'),
+            status: isFinished
+              ? 'FINISHED'
+              : ev.strStatus === 'Postponed'
+              ? 'POSTPONED'
+              : 'IN_PLAY',
             homeScore,
             awayScore,
             winner,
             totalGoals,
             btts,
-            source: 'TheSportsDB (Free Verified Feed)',
+            source: 'TheSportsDB',
           });
         }
       }
@@ -127,14 +227,13 @@ export async function fetchResultsForDate(dateStr?: string): Promise<{
     console.error('Error fetching from TheSportsDB:', err);
   }
 
-  // 2. Fetch top leagues from ESPN if count is low
   if (results.length < 8) {
     const leagues = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1', 'uefa.champions', 'uefa.europa'];
     const espnDate = targetDate.replace(/-/g, '');
     for (const lg of leagues) {
       try {
         const espnUrl = `https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${espnDate}`;
-        const res = await fetch(espnUrl, {
+        const res = await fetcher(espnUrl, {
           headers: { Accept: 'application/json' },
           next: { revalidate: 300 },
         } as RequestInit & { next?: { revalidate?: number } });
@@ -150,7 +249,8 @@ export async function fetchResultsForDate(dateStr?: string): Promise<{
 
           const homeScore = home.score !== undefined ? parseInt(home.score, 10) : null;
           const awayScore = away.score !== undefined ? parseInt(away.score, 10) : null;
-          const isFinished = comp.status?.type?.completed === true || (homeScore !== null && awayScore !== null);
+          const isFinished =
+            comp.status?.type?.completed === true || (homeScore !== null && awayScore !== null);
 
           let winner: '1' | 'X' | '2' | null = null;
           let totalGoals: number | null = null;
@@ -188,148 +288,192 @@ export async function fetchResultsForDate(dateStr?: string): Promise<{
   return {
     success: true,
     date: targetDate,
-    source: 'TheSportsDB & ESPN Feeds (Free Credible Sources)',
+    source: apiFootballKey ? 'API-Football, TheSportsDB & ESPN' : 'TheSportsDB & ESPN',
     results,
   };
 }
 
 /**
- * Evaluates a single pick against available match results
+ * Fetch results across multiple unique dates (e.g. kickoff dates of pending legs), capped for quota.
+ */
+export async function fetchResultsForDates(
+  dates: string[],
+  fetcher: typeof fetch = fetch,
+  maxDates: number = MAX_DATES_PER_RUN
+): Promise<{
+  success: boolean;
+  dates: string[];
+  source: string;
+  results: MatchResult[];
+}> {
+  const uniqueDates = Array.from(
+    new Set(dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+  ).slice(0, maxDates);
+
+  if (uniqueDates.length === 0) {
+    const fallback = await fetchResultsForDate(undefined, fetcher);
+    return {
+      success: true,
+      dates: [fallback.date],
+      source: fallback.source,
+      results: fallback.results,
+    };
+  }
+
+  const perDate = await Promise.all(uniqueDates.map((d) => fetchResultsForDate(d, fetcher)));
+  const merged: MatchResult[] = [];
+  const seen = new Set<string>();
+  const sources = new Set<string>();
+
+  for (const chunk of perDate) {
+    sources.add(chunk.source);
+    for (const r of chunk.results) {
+      const key = `${r.id}|${r.date}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(r);
+      }
+    }
+  }
+
+  return {
+    success: true,
+    dates: uniqueDates,
+    source: Array.from(sources).join(' / '),
+    results: merged,
+  };
+}
+
+function settleFootballFromScore(
+  pick: SelectedPick,
+  homeScore: number,
+  awayScore: number
+): LegResultStatus {
+  const totalGoals = homeScore + awayScore;
+  const p = pick.pick.trim().toUpperCase();
+  const market = (pick.marketName || '').toLowerCase();
+
+  if (market.includes('double chance') || ['1X', 'X2', '12'].includes(p)) {
+    if (p === '1X') return homeScore >= awayScore ? 'WON' : 'LOST';
+    if (p === 'X2') return awayScore >= homeScore ? 'WON' : 'LOST';
+    if (p === '12') return homeScore !== awayScore ? 'WON' : 'LOST';
+  }
+
+  if (market.includes('home') || p === '1') {
+    return homeScore > awayScore ? 'WON' : 'LOST';
+  }
+
+  if (market.includes('away') || p === '2') {
+    return awayScore > homeScore ? 'WON' : 'LOST';
+  }
+
+  if (p === 'X' || market === 'draw') {
+    return homeScore === awayScore ? 'WON' : 'LOST';
+  }
+
+  if (p.includes('OVER') || market.includes('over')) {
+    const matchLine = p.match(/(\d+(?:\.\d+)?)/) || market.match(/(\d+(?:\.\d+)?)/);
+    const line = matchLine ? parseFloat(matchLine[1]) : 0.5;
+    return totalGoals > line ? 'WON' : 'LOST';
+  }
+
+  if (p.includes('UNDER') || market.includes('under')) {
+    const matchLine = p.match(/(\d+(?:\.\d+)?)/) || market.match(/(\d+(?:\.\d+)?)/);
+    const line = matchLine ? parseFloat(matchLine[1]) : 3.5;
+    return totalGoals < line ? 'WON' : 'LOST';
+  }
+
+  if (market.includes('btts') || p === 'GG' || p === 'NG' || p === 'NGG' || p === 'YES' || p === 'NO') {
+    const bttsHit = homeScore > 0 && awayScore > 0;
+    const isNo = p === 'NG' || p === 'NGG' || p === 'NO';
+    return isNo ? (!bttsHit ? 'WON' : 'LOST') : bttsHit ? 'WON' : 'LOST';
+  }
+
+  return 'PENDING';
+}
+
+/**
+ * Evaluates a single pick against real match results or manual overrides when real score is missing.
  */
 export function evaluatePickResult(pick: SelectedPick, results: MatchResult[]): LegEvaluationResult {
-  // Find matching match
+  const isOtherSport = pick.sport === 'tennis' || pick.sport === 'basketball';
+
+  if (isOtherSport) {
+    if (pick.manualStatus) {
+      return {
+        status: pick.manualStatus,
+        hasRealScore: false,
+        manual: true,
+      };
+    }
+    return {
+      status: 'PENDING',
+      hasRealScore: false,
+    };
+  }
+
   const match = results.find(
     (m) =>
       (teamsMatch(m.homeTeam, pick.homeTeam) && teamsMatch(m.awayTeam, pick.awayTeam)) ||
       (teamsMatch(m.homeTeam, pick.awayTeam) && teamsMatch(m.awayTeam, pick.homeTeam))
   );
 
-  if (!match) {
-    return {
-      status: 'PENDING',
-      explanation: 'Result not yet recorded or match scheduled',
-    };
-  }
-
-  if (match.status === 'POSTPONED' || match.status === 'CANCELLED') {
+  if (match && (match.status === 'POSTPONED' || match.status === 'CANCELLED')) {
     return {
       status: 'VOID',
-      explanation: `Match ${match.status.toLowerCase()}`,
+      hasRealScore: true,
       result: match,
     };
   }
 
-  if (match.status !== 'FINISHED' || match.homeScore === null || match.awayScore === null) {
+  if (
+    match &&
+    match.status === 'FINISHED' &&
+    match.homeScore !== null &&
+    match.awayScore !== null
+  ) {
+    // Normalize orientation if matched teams were swapped
+    const directOrder = teamsMatch(match.homeTeam, pick.homeTeam);
+    const homeScore = directOrder ? match.homeScore : match.awayScore;
+    const awayScore = directOrder ? match.awayScore : match.homeScore;
     return {
-      status: 'PENDING',
-      explanation: 'Match currently in progress',
+      status: settleFootballFromScore(pick, homeScore, awayScore),
+      hasRealScore: true,
       result: match,
     };
   }
 
-  const { homeScore, awayScore, totalGoals } = match;
-  const p = pick.pick.trim().toUpperCase();
-  const market = (pick.marketName || '').toLowerCase();
-
-  // Double Chance: 1X, X2, 12
-  if (market.includes('double chance') || ['1X', 'X2', '12'].includes(p)) {
-    if (p === '1X') {
-      const won = homeScore >= awayScore;
-      return {
-        status: won ? 'WON' : 'LOST',
-        explanation: won ? `1X Hit (${homeScore}-${awayScore} FT)` : `Lost: Away win (${homeScore}-${awayScore} FT)`,
-        result: match,
-      };
-    }
-    if (p === 'X2') {
-      const won = awayScore >= homeScore;
-      return {
-        status: won ? 'WON' : 'LOST',
-        explanation: won ? `X2 Hit (${homeScore}-${awayScore} FT)` : `Lost: Home win (${homeScore}-${awayScore} FT)`,
-        result: match,
-      };
-    }
-    if (p === '12') {
-      const won = homeScore !== awayScore;
-      return {
-        status: won ? 'WON' : 'LOST',
-        explanation: won ? `12 Hit (${homeScore}-${awayScore} FT)` : `Lost: Draw (${homeScore}-${awayScore} FT)`,
-        result: match,
-      };
-    }
-  }
-
-  // Home Win (1)
-  if (market.includes('home') || p === '1') {
-    const won = homeScore > awayScore;
+  if (
+    pick.manualScore &&
+    Number.isFinite(pick.manualScore.homeScore) &&
+    Number.isFinite(pick.manualScore.awayScore)
+  ) {
     return {
-      status: won ? 'WON' : 'LOST',
-      explanation: won ? `Home win (${homeScore}-${awayScore} FT)` : `Lost: Did not win (${homeScore}-${awayScore} FT)`,
-      result: match,
+      status: settleFootballFromScore(
+        pick,
+        pick.manualScore.homeScore,
+        pick.manualScore.awayScore
+      ),
+      hasRealScore: false,
+      manual: true,
     };
-  }
-
-  // Away Win (2)
-  if (market.includes('away') || p === '2') {
-    const won = awayScore > homeScore;
-    return {
-      status: won ? 'WON' : 'LOST',
-      explanation: won ? `Away win (${homeScore}-${awayScore} FT)` : `Lost: Did not win (${homeScore}-${awayScore} FT)`,
-      result: match,
-    };
-  }
-
-  // Over Goals
-  if (p.includes('OVER') || market.includes('over')) {
-    const line = p.includes('1.5') ? 1.5 : 0.5;
-    const won = (totalGoals ?? 0) > line;
-    return {
-      status: won ? 'WON' : 'LOST',
-      explanation: won ? `Over ${line} Hit (${totalGoals} goals, ${homeScore}-${awayScore} FT)` : `Lost: Only ${totalGoals} goals (${homeScore}-${awayScore} FT)`,
-      result: match,
-    };
-  }
-
-  // Under Goals
-  if (p.includes('UNDER') || market.includes('under')) {
-    const line = p.includes('4.5') ? 4.5 : 3.5;
-    const won = (totalGoals ?? 0) < line;
-    return {
-      status: won ? 'WON' : 'LOST',
-      explanation: won ? `Under ${line} Hit (${totalGoals} goals, ${homeScore}-${awayScore} FT)` : `Lost: ${totalGoals} goals exceeded ceiling (${homeScore}-${awayScore} FT)`,
-      result: match,
-    };
-  }
-
-  // Both Teams To Score (GG / NG)
-  if (market.includes('btts') || p === 'GG' || p === 'NG') {
-    const bttsHit = homeScore > 0 && awayScore > 0;
-    if (p === 'GG') {
-      return {
-        status: bttsHit ? 'WON' : 'LOST',
-        explanation: bttsHit ? `GG Hit (${homeScore}-${awayScore} FT)` : `Lost: Both teams did not score (${homeScore}-${awayScore} FT)`,
-        result: match,
-      };
-    } else {
-      return {
-        status: !bttsHit ? 'WON' : 'LOST',
-        explanation: !bttsHit ? `NG Hit (${homeScore}-${awayScore} FT)` : `Lost: Both teams scored (${homeScore}-${awayScore} FT)`,
-        result: match,
-      };
-    }
   }
 
   return {
     status: 'PENDING',
-    explanation: `Evaluation pending for ${pick.pick} (${homeScore}-${awayScore} FT)`,
+    hasRealScore: false,
     result: match,
   };
 }
 
 /**
- * Evaluates an entire saved betslip against available results
+ * Evaluates an entire saved betslip against available results.
  */
-export function evaluateSavedSlip(slipId: string, picks: SelectedPick[], results: MatchResult[]): SlipEvaluationResult {
+export function evaluateSavedSlip(
+  slipId: string,
+  picks: SelectedPick[],
+  results: MatchResult[]
+): SlipEvaluationResult {
   const legs = picks.map((pick) => ({
     pick,
     evaluation: evaluatePickResult(pick, results),
@@ -337,12 +481,15 @@ export function evaluateSavedSlip(slipId: string, picks: SelectedPick[], results
 
   const legsWon = legs.filter((l) => l.evaluation.status === 'WON').length;
   const legsLost = legs.filter((l) => l.evaluation.status === 'LOST').length;
-  const legsPending = legs.filter((l) => l.evaluation.status === 'PENDING' || l.evaluation.status === 'VOID').length;
+  const legsVoid = legs.filter((l) => l.evaluation.status === 'VOID').length;
+  const legsPending = legs.filter((l) => l.evaluation.status === 'PENDING').length;
 
-  let status: 'WON' | 'LOST' | 'PENDING' = 'PENDING';
+  let status: 'WON' | 'LOST' | 'PENDING' | 'VOID' = 'PENDING';
   if (legsLost > 0) {
     status = 'LOST';
-  } else if (legsWon === legs.length && legs.length > 0) {
+  } else if (picks.length > 0 && legsVoid === picks.length) {
+    status = 'VOID';
+  } else if (picks.length > 0 && legsWon + legsVoid === picks.length && legsWon > 0) {
     status = 'WON';
   }
 
@@ -352,6 +499,7 @@ export function evaluateSavedSlip(slipId: string, picks: SelectedPick[], results
     legsWon,
     legsLost,
     legsPending,
+    legsVoid,
     legs,
   };
 }

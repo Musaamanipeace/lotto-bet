@@ -4,6 +4,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { SelectedPick, BookieId } from '@/types';
 import { calculateAccumulatorOdds } from '@/lib/filterEngine';
 import { BOOKIE_CONFIGS, getCompanyBonusPercentage } from '@/lib/constants';
+import { DATA_STATE_LABELS } from '@/lib/data-state';
+import { LegModelEstimate, summarizeBetslipEstimates } from '@/lib/poissonModel';
 import {
   ChevronUp,
   ChevronDown,
@@ -15,7 +17,6 @@ import {
   Gift,
   Plus,
   Minus,
-  RotateCcw,
   Shuffle,
   Bookmark,
   BookmarkPlus,
@@ -23,6 +24,8 @@ import {
   Check,
   Dices,
   Lock,
+  Info,
+  AlertCircle,
 } from 'lucide-react';
 
 interface BetslipDrawerProps {
@@ -49,6 +52,42 @@ interface BetslipDrawerProps {
   savedSlipsCount?: number;
   hasAiKey?: boolean;
   onRequireKey?: (feature: string) => void;
+  estimatesByGameId?: Record<string, LegModelEstimate>;
+}
+
+interface FixtureStatsResponse {
+  success: boolean;
+  sport?: string;
+  standings?: {
+    status?: string;
+    homeRank?: number | null;
+    awayRank?: number | null;
+    homeRecord?: string;
+    awayRecord?: string;
+    homeGoals?: string;
+    awayGoals?: string;
+    homeForm?: string | null;
+    awayForm?: string | null;
+    restDays?: string;
+  };
+  insights?: {
+    homeForm?: { form?: string; avgGoalsFor?: number; avgGoalsAgainst?: number };
+    awayForm?: { form?: string; avgGoalsFor?: number; avgGoalsAgainst?: number };
+  } | null;
+  statsProviderStatus?: string;
+  reason?: string;
+  retirementNote?: string;
+}
+
+function formatPct(prob: number | null | undefined): string {
+  if (prob == null || !Number.isFinite(prob)) return 'Not available';
+  return `${(prob * 100).toFixed(1)}%`;
+}
+
+function formatGap(gapPts: number | null | undefined): string {
+  if (gapPts == null || !Number.isFinite(gapPts)) return '';
+  const sign = gapPts > 0 ? '+' : '';
+  return `${sign}${gapPts.toFixed(1)}`;
 }
 
 export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
@@ -75,17 +114,57 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
   savedSlipsCount = 0,
   hasAiKey = true,
   onRequireKey,
+  estimatesByGameId = {},
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [addCountStr, setAddCountStr] = useState<string>(String(defaultAddCount || 10));
   const [addCount, setAddCount] = useState<number>(defaultAddCount || 10);
   const [shuffleTarget, setShuffleTarget] = useState<'staging' | 'slip'>('staging');
   const [isShuffleMenuOpen, setIsShuffleMenuOpen] = useState(false);
+  const [expandedLegId, setExpandedLegId] = useState<string | null>(null);
+  const [fixtureStatsMap, setFixtureStatsMap] = useState<Record<string, FixtureStatsResponse>>({});
+  const [loadingStatsId, setLoadingStatsId] = useState<string | null>(null);
+  const [isInfoOpen, setIsInfoOpen] = useState(false);
 
   useEffect(() => {
     setAddCount(defaultAddCount);
     setAddCountStr(String(defaultAddCount));
   }, [defaultAddCount]);
+
+  // Close Info popover on Escape
+  useEffect(() => {
+    if (!isInfoOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsInfoOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isInfoOpen]);
+
+  const handleToggleLegExpand = async (sel: SelectedPick) => {
+    if (expandedLegId === sel.gameId) {
+      setExpandedLegId(null);
+      return;
+    }
+    setExpandedLegId(sel.gameId);
+    if (!fixtureStatsMap[sel.gameId]) {
+      setLoadingStatsId(sel.gameId);
+      try {
+        const res = await fetch(`/api/stats/fixture?gameId=${encodeURIComponent(sel.gameId)}`);
+        const data = (await res.json()) as FixtureStatsResponse;
+        setFixtureStatsMap((prev) => ({ ...prev, [sel.gameId]: data }));
+      } catch {
+        setFixtureStatsMap((prev) => ({
+          ...prev,
+          [sel.gameId]: { success: false, reason: DATA_STATE_LABELS.NOT_FETCHED },
+        }));
+      } finally {
+        setLoadingStatsId(null);
+      }
+    }
+  };
 
   const handleAddCountChange = (val: string) => {
     setAddCountStr(val);
@@ -109,11 +188,9 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
     }
   };
 
-  // Active target company for the slip
   const targetBookie: BookieId = selectedCompany === 'ALL' ? 'sportybet:ke' : selectedCompany;
   const bookieConfig = BOOKIE_CONFIGS[targetBookie];
 
-  // Base calculations
   const totalOdds = calculateAccumulatorOdds(selections);
   const baseReturn = Math.round(stake * totalOdds);
 
@@ -121,10 +198,14 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
   const bonusAmount = Math.round(baseReturn * (bonusPct / 100));
   const grossPayout = baseReturn + bonusAmount;
 
-  // Kenya Betting Tax: 20% Withholding Tax on Net Winnings
   const netWinningsBeforeTax = Math.max(0, grossPayout - stake);
   const withholdingTax = Math.round(netWinningsBeforeTax * 0.2);
   const netTakeHome = grossPayout - withholdingTax;
+
+  const slipModelSummary = useMemo(
+    () => summarizeBetslipEstimates(selections, estimatesByGameId),
+    [selections, estimatesByGameId]
+  );
 
   const quickStakes = [15, 30, 50, 100, 200, 500, 1000];
 
@@ -156,7 +237,6 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                       {selections.length} in Slip
                     </span>
 
-                    {/* Bookie Pill */}
                     <span
                       className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold border ${bookieConfig.badgeBg} ${bookieConfig.badgeText} ${bookieConfig.badgeBorder}`}
                     >
@@ -179,7 +259,7 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                       <>
                         <span className="text-slate-600">•</span>
                         <span className="text-amber-400 font-semibold flex items-center gap-0.5">
-                          <Gift className="w-3 h-3" /> +{bonusPct}% Bonus
+                          <Gift className="w-3 h-3" /> +{bonusPct}% Bonus (estimated, if SportyBet bonus applies)
                         </span>
                       </>
                     )}
@@ -232,7 +312,7 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
 
             {/* Expandable Content Area */}
             {isOpen && (
-              <div className="max-h-[68vh] sm:max-h-[500px] flex flex-col bg-[#0b111e]">
+              <div className="max-h-[72vh] sm:max-h-[540px] flex flex-col bg-[#0b111e] relative">
                 {/* Bookie Switcher Bar */}
                 <div className="p-3 bg-slate-900/90 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2">
@@ -243,7 +323,7 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
 
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[11px] text-slate-400 hidden sm:inline">Bookmaker:</span>
-                    {(['sportybet:ke', 'betpawa:ke', '1xbet:ke', 'mozzart:ke', 'sportpesa:ke'] as BookieId[]).map((bId) => {
+                    {(['sportybet:ke'] as BookieId[]).map((bId) => {
                       const cfg = BOOKIE_CONFIGS[bId];
                       const isTarget = targetBookie === bId;
                       return (
@@ -264,7 +344,7 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                   </div>
                 </div>
 
-                {/* Add-to-slip controls with Add, Shuffle dropdown, Remove least preferred, etc. */}
+                {/* Add-to-slip controls */}
                 <div className="px-3 py-2.5 border-b border-slate-800/80 bg-[#0d1420] space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2">
@@ -290,7 +370,6 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {/* Section 2.5: Relabeled "Add" (was "Next") */}
                     <button
                       type="button"
                       onClick={() => onNextAdd(addCount)}
@@ -302,7 +381,6 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                       Add {addCount}
                     </button>
 
-                    {/* Section 3A: AI Add */}
                     <button
                       type="button"
                       onClick={() => {
@@ -313,11 +391,6 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                         onAddAiPicks(addCount);
                       }}
                       disabled={eligibleCount === 0}
-                      title={
-                        hasAiKey
-                          ? 'AI educated analysis: score matches, analyze H2H/value, and add bankers'
-                          : 'AI Pick requires an API Key. Click to configure in Settings.'
-                      }
                       className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 disabled:opacity-40 transition-colors ${
                         hasAiKey
                           ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300'
@@ -337,25 +410,21 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                       )}
                     </button>
 
-                    {/* Section 3A: Random Pick */}
                     <button
                       type="button"
-                      onClick={() => onAddRandomPicks ? onAddRandomPicks(addCount) : onNextAdd(addCount)}
+                      onClick={() => (onAddRandomPicks ? onAddRandomPicks(addCount) : onNextAdd(addCount))}
                       disabled={eligibleCount === 0}
-                      title="Random Pick: Unbiased distribution from qualified matches"
                       className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold flex items-center gap-1 disabled:opacity-40"
                     >
                       <Dices className="w-3 h-3" />
                       Random Pick {addCount}
                     </button>
 
-                    {/* Shuffle with dropdown (Staging Area vs In Slip) */}
                     <div className="relative inline-flex items-center">
                       <button
                         type="button"
                         onClick={() => onShuffle(shuffleTarget, addCount)}
                         disabled={eligibleCount === 0}
-                        title={`Shuffle ${shuffleTarget === 'staging' ? 'Staging Area' : 'In Slip'} selections`}
                         className="px-2.5 py-1.5 rounded-l-lg bg-slate-200 hover:bg-white text-slate-950 text-[11px] font-bold flex items-center gap-1 disabled:opacity-40 transition-colors"
                       >
                         <Shuffle className="w-3 h-3 text-amber-500" />
@@ -404,33 +473,34 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                       )}
                     </div>
 
-                    {/* Remove Least Preferred */}
                     <button
                       type="button"
                       onClick={() => onRemoveGames(addCount)}
                       disabled={selections.length === 0}
-                      title="Remove least preferred (highest risk) games you can do without"
                       className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 text-[11px] font-bold flex items-center gap-1 disabled:opacity-40"
                     >
                       <Minus className="w-3 h-3" />
                       Remove {addCount}
                     </button>
 
-                    {/* Section 2.5: Empty Slip Button directly inside Betslip Card */}
                     <button
                       type="button"
                       onClick={onClearSlip}
                       disabled={selections.length === 0}
-                      title="Empty the entire betslip (clears all selections)"
                       className="px-2.5 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/50 text-red-300 text-[11px] font-bold flex items-center gap-1 disabled:opacity-40"
                     >
                       <Trash2 className="w-3 h-3 text-red-400" />
                       Empty Slip
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={onResetFiltersKeepSlip}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-semibold"
+                    >
+                      Reset Filters
+                    </button>
                   </div>
-                  <p className="text-[10px] text-slate-500 leading-snug">
-                    Add incorporates candidate picks from staging. Remove discards the least preferred games you can do without.
-                  </p>
                 </div>
 
                 {/* IN SLIP MATCHES LIST */}
@@ -453,48 +523,241 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                       No matches in slip yet. Click Add or select picks from the fixture cards.
                     </div>
                   ) : (
-                    selections.map((sel, idx) => (
-                      <div
-                        key={sel.gameId}
-                        className="flex items-center justify-between p-2.5 bg-slate-900/80 hover:bg-slate-900 border border-slate-800 rounded-xl text-xs gap-3"
-                      >
-                        <div className="flex items-center gap-2 truncate">
-                          <span className="font-mono text-slate-400 text-[10px] w-4">{idx + 1}.</span>
-                          <div className="truncate">
-                            <p className="font-semibold text-white truncate">
-                              {sel.homeTeam} <span className="text-slate-400 font-normal">vs</span> {sel.awayTeam}
-                            </p>
-                            <p className="text-[11px] text-slate-400 truncate">
-                              {sel.league} • <span className="text-slate-300 font-medium">{sel.marketName}</span>
-                            </p>
-                          </div>
-                        </div>
+                    selections.map((sel, idx) => {
+                      const est = estimatesByGameId[sel.gameId];
+                      const implied = est?.impliedProb ?? sel.impliedProb ?? null;
+                      const isOtherSport = sel.sport === 'tennis' || sel.sport === 'basketball';
+                      const isExpanded = expandedLegId === sel.gameId;
+                      const fixtureStats = fixtureStatsMap[sel.gameId];
 
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold font-mono">
-                            {sel.pick}
-                          </span>
-                          <div className="text-right">
-                            <span className="text-[9px] text-slate-400 block font-mono uppercase tracking-wider">Pick Odd</span>
-                            <span className="font-mono font-bold text-emerald-400 text-xs">
-                              @{sel.odd.toFixed(2)}
-                            </span>
+                      return (
+                        <div
+                          key={sel.gameId}
+                          className={`border rounded-xl text-xs overflow-hidden transition-opacity ${
+                            sel.greyed
+                              ? 'bg-slate-900/35 border-slate-800/50 opacity-55'
+                              : 'bg-slate-900/80 hover:bg-slate-900 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between p-2.5 gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleLegExpand(sel)}
+                              className="flex items-start gap-2 min-w-0 flex-1 text-left"
+                            >
+                              <span className="font-mono text-slate-400 text-[10px] w-4 pt-0.5">{idx + 1}.</span>
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-white truncate flex items-center gap-1.5">
+                                  <span className="truncate">
+                                    {sel.homeTeam} <span className="text-slate-400 font-normal">vs</span> {sel.awayTeam}
+                                  </span>
+                                  {sel.locked && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold shrink-0">
+                                      <Lock className="w-2.5 h-2.5" /> Locked
+                                    </span>
+                                  )}
+                                  {sel.greyed && (
+                                    <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 text-[9px] font-semibold shrink-0">
+                                      Muted
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-slate-400 truncate">
+                                  {sel.league} • <span className="text-slate-300 font-medium">{sel.marketName}</span>
+                                </p>
+                                {/* Second line: implied prob + gap/reason + accessible flag text */}
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                                  <span className="text-slate-300">
+                                    implied {formatPct(implied)}
+                                  </span>
+                                  <span className="text-slate-600">·</span>
+                                  {isOtherSport ? (
+                                    <span className="text-slate-400">{DATA_STATE_LABELS.UNSUPPORTED_SPORT}</span>
+                                  ) : est?.modelProb != null && est.gapPts != null ? (
+                                    <span className={est.gapPts < 0 ? 'text-emerald-300' : 'text-amber-300'}>
+                                      gap {formatGap(est.gapPts)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">
+                                      {est?.reason || DATA_STATE_LABELS.NOT_FETCHED}
+                                    </span>
+                                  )}
+
+                                  {est?.flag && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 font-bold">
+                                      <AlertCircle className="w-2.5 h-2.5" />
+                                      {est.flag}
+                                    </span>
+                                  )}
+                                </div>
+                                {sel.sport === 'tennis' && (
+                                  <p className="text-[10px] text-slate-400 mt-0.5">
+                                    {DATA_STATE_LABELS.RETIREMENT_NOTE}
+                                  </p>
+                                )}
+                              </div>
+                            </button>
+
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold font-mono">
+                                {sel.pick}
+                              </span>
+                              <div className="text-right">
+                                <span className="text-[9px] text-slate-400 block font-mono uppercase tracking-wider">Pick Odd</span>
+                                <span className="font-mono font-bold text-emerald-400 text-xs">
+                                  @{sel.odd.toFixed(2)}
+                                </span>
+                              </div>
+                              <button
+                                onClick={() => onRemovePick(sel.gameId)}
+                                className="p-1 text-slate-400 hover:text-red-400 transition-colors ml-1"
+                                title="Remove pick from betslip"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                          <button
-                            onClick={() => onRemovePick(sel.gameId)}
-                            className="p-1 text-slate-400 hover:text-red-400 transition-colors ml-1"
-                            title="Remove pick from betslip"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
+
+                          {/* Expandable Leg Details (Model %, inputs, real fixture stats or explicit reason) */}
+                          {isExpanded && (
+                            <div className="px-3 pb-3 pt-2 border-t border-slate-800/80 bg-[#0d1422] space-y-1.5 text-[11px] text-slate-300">
+                              {isOtherSport ? (
+                                <div className="space-y-1">
+                                  <p className="text-slate-300">{DATA_STATE_LABELS.UNSUPPORTED_SPORT}</p>
+                                  <p className="text-slate-400">
+                                    Stats provider: {fixtureStats?.statsProviderStatus || DATA_STATE_LABELS.NOT_CONFIGURED}
+                                  </p>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex flex-wrap items-center gap-3 font-mono">
+                                    <span>
+                                      Model:{' '}
+                                      <strong className="text-white">
+                                        {est?.modelProb != null ? formatPct(est.modelProb) : (est?.reason || DATA_STATE_LABELS.NOT_FETCHED)}
+                                      </strong>
+                                    </span>
+                                    {est?.modelDetails && (
+                                      <span className="text-slate-400">
+                                        Inputs: λH {est.modelDetails.lambdaHome} · λA {est.modelDetails.lambdaAway} (n={est.modelDetails.homePlayed}/{est.modelDetails.awayPlayed})
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {loadingStatsId === sel.gameId && (
+                                    <p className="text-slate-400">Loading match details...</p>
+                                  )}
+
+                                  {est?.modelDetails && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10px] text-slate-400 font-mono">
+                                      <div>
+                                        Home rank {est.modelDetails.homeRank ?? '—'} · {est.modelDetails.homeRecord} · GF:GA {est.modelDetails.homeGoalsForAgainst}
+                                      </div>
+                                      <div>
+                                        Away rank {est.modelDetails.awayRank ?? '—'} · {est.modelDetails.awayRecord} · GF:GA {est.modelDetails.awayGoalsForAgainst}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {fixtureStats && (
+                                    <div className="text-[10px] text-slate-400 space-y-0.5">
+                                      {fixtureStats.standings?.status && fixtureStats.standings.status !== 'ok' && (
+                                        <p>Standings: {fixtureStats.standings.status}</p>
+                                      )}
+                                      {fixtureStats.standings?.restDays && (
+                                        <p>Rest days: {fixtureStats.standings.restDays}</p>
+                                      )}
+                                      {fixtureStats.insights?.homeForm?.form || fixtureStats.insights?.awayForm?.form ? (
+                                        <p>
+                                          Form: {fixtureStats.insights?.homeForm?.form || '—'} vs {fixtureStats.insights?.awayForm?.form || '—'}
+                                        </p>
+                                      ) : (
+                                        <p>Form feed: {fixtureStats.reason || DATA_STATE_LABELS.NOT_AVAILABLE}</p>
+                                      )}
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
-                {/* Footer Controls & Potential Return */}
+                {/* Info Popover (closes on Escape or close button) */}
+                {isInfoOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Model vs Market explanation"
+                    className="mx-4 mb-2 p-3 rounded-xl bg-[#090d16] border border-emerald-500/40 shadow-2xl text-[11px] text-slate-300 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                      <span className="font-bold text-white">Model vs Market Guide (Provisional)</span>
+                      <button
+                        type="button"
+                        onClick={() => setIsInfoOpen(false)}
+                        className="p-0.5 text-slate-400 hover:text-white"
+                        aria-label="Close guide"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <p>
+                      <strong className="text-emerald-300">Implied probability:</strong> Bookmaker odds converted into a percentage with the overround margin removed.
+                    </p>
+                    <p>
+                      <strong className="text-emerald-300">The model:</strong> An independent Poisson estimate from season-to-date goals scored and conceded (home and away), shrunk toward the league average early in the season.
+                    </p>
+                    <p>
+                      <strong className="text-emerald-300">Gap:</strong> Market minus model in signed percentage points. Minus means market sits below model; plus means market sits above model.
+                    </p>
+                    <p>
+                      <strong className="text-amber-300">How useful it is:</strong> A second opinion, not a guaranteed outcome. It does not track injuries, lineups, rotation, or motivation, so a large gap often points to information the model cannot see. Covered football leagues only; others show &ldquo;Not covered&rdquo;. Thresholds are provisional.
+                    </p>
+                  </div>
+                )}
+
+                {/* Footer Controls, Model vs Market Summary & Potential Return */}
                 <div className="p-4 bg-[#0d1422] border-t border-slate-800 space-y-3">
+                  {/* Model vs Market Footer Line + Info Icon */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/70 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-3 font-mono">
+                      <span className="text-slate-300">
+                        Combined implied probability:{' '}
+                        <strong className="text-white">{formatPct(slipModelSummary.combinedImpliedProb)}</strong>
+                      </span>
+                      <span className="text-slate-600">•</span>
+                      <span className="text-slate-300">
+                        Combined model probability:{' '}
+                        <strong className="text-white">
+                          {slipModelSummary.allLegsHaveModel
+                            ? formatPct(slipModelSummary.combinedModelProb)
+                            : 'Not available (all legs required)'}
+                        </strong>
+                      </span>
+                      <span className="text-slate-600">•</span>
+                      <span className="text-slate-300">
+                        Flagged legs:{' '}
+                        <strong className={slipModelSummary.flaggedCount > 0 ? 'text-amber-300' : 'text-slate-200'}>
+                          {slipModelSummary.flaggedCount}
+                        </strong>
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsInfoOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px]"
+                      aria-label="Model vs market info"
+                      title="About implied probability, Poisson model, and gap"
+                    >
+                      <Info className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Info</span>
+                    </button>
+                  </div>
+
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                     {/* Stake Input */}
                     <div className="flex items-center gap-2">
@@ -540,7 +803,7 @@ export const BetslipDrawer: React.FC<BetslipDrawerProps> = ({
                           <span>Take-Home (Post-Tax):</span>
                           {bonusPct > 0 && (
                             <span className="text-amber-400 font-bold">
-                              (+{bonusPct}%)
+                              (+{bonusPct}% est.)
                             </span>
                           )}
                         </div>

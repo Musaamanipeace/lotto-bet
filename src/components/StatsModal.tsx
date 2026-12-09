@@ -228,7 +228,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({
               </div>
             ) : (
               <div className="p-3 bg-[#111927] border border-slate-800 rounded-xl text-xs text-slate-400 text-center">
-                No direct open H2H record found. Applied educated fallback using seasonal league form and standings momentum.
+                No direct open H2H record found for this matchup.
               </div>
             )}
           </div>

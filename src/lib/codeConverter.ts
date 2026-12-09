@@ -7,6 +7,10 @@ import {
 } from './constants';
 import { calculateAccumulatorOdds, normalizeTeamName } from './filterEngine';
 
+export function findBookingCodeCompatibilityIssues(selections: SelectedPick[]): SelectedPick[] {
+  return selections.filter((s) => s.sport === 'tennis' || s.sport === 'basketball');
+}
+
 interface SportyBetShareSelection {
   eventId: string;
   marketId: string;
@@ -219,7 +223,7 @@ export async function decodeSourceBookingCode(
 
   return {
     success: false,
-    error: `Decoding from ${BOOKIE_CONFIGS[sourceBookie]?.name || sourceBookie} requires active session authentication.`,
+    error: `Unsupported source bookmaker: ${String(sourceBookie)}. Only SportyBet is supported.`,
   };
 }
 
@@ -276,206 +280,7 @@ async function postSportyBetShare(
 }
 
 /**
- * Generate code for betPawa Kenya
- * Requires: x-pawa-brand: betpawa-kenya, x-pawa-currency: KES
- */
-async function generateBetPawaCode(
-  selections: SelectedPick[]
-): Promise<{ ok: true; code: string; url?: string } | { ok: false; error: string; technicalObstacle?: string }> {
-  const url = 'https://www.betpawa.co.ke/api/sportsbook/v1/betslip/create';
-  try {
-    const legs = selections.map((s) => ({
-      eventId: s.eventId || s.gameId,
-      marketId: s.marketId || '1',
-      outcomeId: s.outcomeId || '1',
-      odds: s.odd,
-    }));
-
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'x-pawa-brand': 'betpawa-kenya',
-        'x-pawa-currency': 'KES',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
-      body: JSON.stringify({ legs }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-
-    if (res.status === 200 || res.status === 201) {
-      const data = await res.json();
-      const code = data.code || data.bookingCode || data.shareCode;
-      if (code) {
-        return { ok: true, code, url: `https://www.betpawa.co.ke/?shareCode=${code}` };
-      }
-    }
-
-    return {
-      ok: false,
-      error: `betPawa API responded with HTTP ${res.status}.`,
-      technicalObstacle: `betPawa Kenya betslip endpoint (${url}) returned HTTP ${res.status}. betPawa requires active client-side session context and CSRF protection headers.`,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: `Could not connect to betPawa Kenya: ${err instanceof Error ? err.message : String(err)}`,
-      technicalObstacle: `Direct HTTP POST to betPawa sportsbook API failed (${err instanceof Error ? err.message : String(err)}).`,
-    };
-  }
-}
-
-/**
- * Generate code for 1xBet Kenya
- * Endpoints: /LineFeed/CreateCouponZip
- */
-async function generate1xBetCode(
-  selections: SelectedPick[]
-): Promise<{ ok: true; code: string; url?: string } | { ok: false; error: string; technicalObstacle?: string }> {
-  const url = 'https://1xbet.co.ke/LineFeed/CreateCouponZip';
-  try {
-    const events = selections.map((s) => ({
-      GameId: s.eventId || s.gameId,
-      Price: s.odd,
-      Type: 1,
-    }));
-
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
-      body: JSON.stringify({ Events: events, Cfview: 0 }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-
-    if (res.status === 200) {
-      const data = await res.json();
-      if (data.Value?.Num) {
-        const code = String(data.Value.Num);
-        return { ok: true, code, url: `https://1xbet.co.ke/en/line/football?coupon=${code}` };
-      }
-    }
-
-    return {
-      ok: false,
-      error: `1xBet Kenya returned HTTP ${res.status}.`,
-      technicalObstacle: `1xBet Kenya LineFeed endpoint requires Cloudflare verification pass (HTTP ${res.status} returned).`,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: `Could not connect to 1xBet Kenya: ${err instanceof Error ? err.message : String(err)}`,
-      technicalObstacle: `1xBet Kenya network request failed (${err instanceof Error ? err.message : String(err)}).`,
-    };
-  }
-}
-
-/**
- * Generate code for Mozzart Bet Kenya
- */
-async function generateMozzartCode(
-  selections: SelectedPick[]
-): Promise<{ ok: true; code: string; url?: string } | { ok: false; error: string; technicalObstacle?: string }> {
-  const url = 'https://www.mozzartbet.co.ke/api/v1/ticket/create';
-  try {
-    const subMatches = selections.map((s) => ({
-      matchId: s.eventId || s.gameId,
-      marketId: s.marketId || 1,
-      subMarketId: s.outcomeId || 1,
-      odd: s.odd,
-    }));
-
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
-      body: JSON.stringify({ subMatches }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-
-    if (res.status === 200 || res.status === 201) {
-      const data = await res.json();
-      if (data.ticketCode || data.code) {
-        const code = data.ticketCode || data.code;
-        return { ok: true, code, url: `https://www.mozzartbet.co.ke/en/sports-betting#ticket=${code}` };
-      }
-    }
-
-    return {
-      ok: false,
-      error: `Mozzart Bet Kenya responded with HTTP ${res.status}.`,
-      technicalObstacle: `Mozzart Bet ticket creation endpoint requires session token authentication.`,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: `Could not connect to Mozzart Bet Kenya: ${err instanceof Error ? err.message : String(err)}`,
-      technicalObstacle: `Mozzart Bet ticket request failed (${err instanceof Error ? err.message : String(err)}).`,
-    };
-  }
-}
-
-/**
- * Generate code for SportPesa Kenya
- */
-async function generateSportPesaCode(
-  selections: SelectedPick[]
-): Promise<{ ok: true; code: string; url?: string } | { ok: false; error: string; technicalObstacle?: string }> {
-  const url = 'https://www.sportpesa.co.ke/api/betslip/save';
-  try {
-    const bets = selections.map((s) => ({
-      gameId: s.eventId || s.gameId,
-      market: s.marketName,
-      pick: s.pick,
-      odds: s.odd,
-    }));
-
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
-      body: JSON.stringify({ bets }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-
-    if (res.status === 200 || res.status === 201) {
-      const data = await res.json();
-      if (data.code || data.betslipId) {
-        const code = data.code || data.betslipId;
-        return { ok: true, code, url: `https://www.sportpesa.co.ke/?betslip=${code}` };
-      }
-    }
-
-    return {
-      ok: false,
-      error: `SportPesa Kenya responded with HTTP ${res.status}.`,
-      technicalObstacle: `SportPesa Kenya API returned HTTP ${res.status} (Access Denied by Akamai edge gateway).`,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: `Could not connect to SportPesa Kenya: ${err instanceof Error ? err.message : String(err)}`,
-      technicalObstacle: `SportPesa Kenya network request blocked by edge security (${err instanceof Error ? err.message : String(err)}).`,
-    };
-  }
-}
-
-/**
- * Main 3-Step Booking Code Generation Pipeline across all target bookmakers
+ * SportyBet Booking Code Generation Pipeline
  */
 export async function convertSelectionsToBookingCode(
   bookie: BookieId,
@@ -485,13 +290,21 @@ export async function convertSelectionsToBookingCode(
     return emptyErrorResponse(bookie, selections, 'Please select at least one match.');
   }
 
+  const unsupported = findBookingCodeCompatibilityIssues(selections);
+  if (unsupported.length > 0) {
+    return emptyErrorResponse(
+      bookie,
+      selections,
+      'Booking codes are not supported for these markets yet'
+    );
+  }
+
   const bookieConfig = BOOKIE_CONFIGS[bookie] || BOOKIE_CONFIGS['sportybet:ke'];
   const totalOdds = calculateAccumulatorOdds(selections);
   const now = new Date();
   const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000);
   const bonusPct = getCompanyBonusPercentage(bookie, selections.length);
 
-  // --- TARGET BOOKMAKER 1: SportyBet Kenya ---
   if (bookie === 'sportybet:ke') {
     const { payload, error: buildError } = buildSportyBetPayload(selections);
     if (!payload) {
@@ -539,98 +352,5 @@ export async function convertSelectionsToBookingCode(
     return emptyErrorResponse(bookie, selections, lastError);
   }
 
-  // --- TARGET BOOKMAKER 2: betPawa Kenya ---
-  if (bookie === 'betpawa:ke') {
-    const res = await generateBetPawaCode(selections);
-    if (res.ok) {
-      return {
-        success: true,
-        bookingCode: res.code,
-        destinationBookie: bookie,
-        bookieName: bookieConfig.name,
-        matchCount: selections.length,
-        totalOdds,
-        generatedAt: now.toISOString(),
-        expiresAt: expires.toISOString(),
-        directUrl: res.url || bookieConfig.bookingUrl,
-        deepLink: res.url,
-        selections,
-        bonusPercentage: bonusPct > 0 ? bonusPct : undefined,
-      };
-    }
-    // Section 4 compliant error reporting
-    const errorDetails = `[Component / Bookmaker: betPawa Kenya]\n[Failed Step: Code Generation]\n[Observed Behavior: ${res.error}]\n[Technical Obstacle: ${res.technicalObstacle || 'Requires browser cookie session context.'}]`;
-    return emptyErrorResponse(bookie, selections, errorDetails);
-  }
-
-  // --- TARGET BOOKMAKER 3: 1xBet Kenya ---
-  if (bookie === '1xbet:ke') {
-    const res = await generate1xBetCode(selections);
-    if (res.ok) {
-      return {
-        success: true,
-        bookingCode: res.code,
-        destinationBookie: bookie,
-        bookieName: bookieConfig.name,
-        matchCount: selections.length,
-        totalOdds,
-        generatedAt: now.toISOString(),
-        expiresAt: expires.toISOString(),
-        directUrl: res.url || bookieConfig.bookingUrl,
-        deepLink: res.url,
-        selections,
-        bonusPercentage: bonusPct > 0 ? bonusPct : undefined,
-      };
-    }
-    const errorDetails = `[Component / Bookmaker: 1xBet Kenya]\n[Failed Step: Code Generation]\n[Observed Behavior: ${res.error}]\n[Technical Obstacle: ${res.technicalObstacle || 'Cloudflare challenge blocked server request.'}]`;
-    return emptyErrorResponse(bookie, selections, errorDetails);
-  }
-
-  // --- TARGET BOOKMAKER 4: Mozzart Bet Kenya ---
-  if (bookie === 'mozzart:ke') {
-    const res = await generateMozzartCode(selections);
-    if (res.ok) {
-      return {
-        success: true,
-        bookingCode: res.code,
-        destinationBookie: bookie,
-        bookieName: bookieConfig.name,
-        matchCount: selections.length,
-        totalOdds,
-        generatedAt: now.toISOString(),
-        expiresAt: expires.toISOString(),
-        directUrl: res.url || bookieConfig.bookingUrl,
-        deepLink: res.url,
-        selections,
-        bonusPercentage: bonusPct > 0 ? bonusPct : undefined,
-      };
-    }
-    const errorDetails = `[Component / Bookmaker: Mozzart Bet Kenya]\n[Failed Step: Code Generation]\n[Observed Behavior: ${res.error}]\n[Technical Obstacle: ${res.technicalObstacle || 'Endpoint requires authenticated session token.'}]`;
-    return emptyErrorResponse(bookie, selections, errorDetails);
-  }
-
-  // --- TARGET BOOKMAKER 5: SportPesa Kenya ---
-  if (bookie === 'sportpesa:ke') {
-    const res = await generateSportPesaCode(selections);
-    if (res.ok) {
-      return {
-        success: true,
-        bookingCode: res.code,
-        destinationBookie: bookie,
-        bookieName: bookieConfig.name,
-        matchCount: selections.length,
-        totalOdds,
-        generatedAt: now.toISOString(),
-        expiresAt: expires.toISOString(),
-        directUrl: res.url || bookieConfig.bookingUrl,
-        deepLink: res.url,
-        selections,
-        bonusPercentage: bonusPct > 0 ? bonusPct : undefined,
-      };
-    }
-    const errorDetails = `[Component / Bookmaker: SportPesa Kenya]\n[Failed Step: Code Generation]\n[Observed Behavior: ${res.error}]\n[Technical Obstacle: ${res.technicalObstacle || 'Akamai WAF restricted data center IP.'}]`;
-    return emptyErrorResponse(bookie, selections, errorDetails);
-  }
-
-  return emptyErrorResponse(bookie, selections, 'Unsupported destination bookmaker.');
+  return emptyErrorResponse(bookie, selections, 'Unsupported destination bookmaker. Only SportyBet is supported.');
 }

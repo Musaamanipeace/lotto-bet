@@ -1,17 +1,27 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { AIProvider, ByokKeys } from '@/types';
+import { ByokKeys, VaultAIProvider } from '@/types';
 import {
   getByokKeys,
   saveByokKeys,
-  resetByokKeys,
-  validateKeyFormat,
-  PROVIDER_LABELS,
-  POPULAR_MODELS,
-  hasActiveAiKey,
   hasSportsDataKeys,
 } from '@/lib/byokStorage';
+import {
+  EncryptedKeyBlob,
+  MIN_PASSPHRASE_LENGTH,
+  encryptKeyBlob,
+  getVaultUnlockedProviders,
+  isVaultUnlocked,
+  lockVault,
+  setUnlockedKeyInMemory,
+  unlockVault,
+  getUnlockedKey,
+} from '@/lib/key-vault';
+import {
+  VAULT_PROVIDER_META,
+  testProviderConnection,
+} from '@/lib/llm/providers';
 import {
   X,
   Key,
@@ -24,87 +34,271 @@ import {
   Cpu,
   Database,
   Trash2,
-  Save,
-  Check,
-  Sparkles,
   Lock,
+  Unlock,
+  AlertTriangle,
+  Wifi,
+  Loader2,
 } from 'lucide-react';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialProvider?: AIProvider;
+  initialProvider?: VaultAIProvider;
+  user?: { id?: string; username: string } | null;
+  onVaultStatusChanged?: () => void;
 }
+
+const PROVIDERS: VaultAIProvider[] = ['gemini', 'openrouter', 'mistral', 'anthropic'];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
   initialProvider,
+  user,
+  onVaultStatusChanged,
 }) => {
   const [keys, setKeys] = useState<ByokKeys>(getByokKeys());
-  const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
-  const [saveSuccess, setSaveSuccess] = useState(false);
   const [activeTab, setActiveTab] = useState<'ai' | 'sports'>('ai');
+
+  const [selectedProvider, setSelectedProvider] = useState<VaultAIProvider>('gemini');
+  const [selectedModel, setSelectedModel] = useState<string>(VAULT_PROVIDER_META.gemini.defaultModel);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [showPassphrase, setShowPassphrase] = useState(false);
+  const [showSportsKeys, setShowSportsKeys] = useState<Record<string, boolean>>({});
+
+  const [blobsByProvider, setBlobsByProvider] = useState<Partial<Record<VaultAIProvider, EncryptedKeyBlob>>>({});
+  const [hasLegacyServerKey, setHasLegacyServerKey] = useState(false);
+  const [unlockedSet, setUnlockedSet] = useState<VaultAIProvider[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(null);
+
+  const hasLegacyLocalKey = Boolean(
+    keys.geminiKey?.trim() || keys.openrouterKey?.trim() || keys.mistralKey?.trim()
+  );
+
+  const refreshVaultFromServer = async () => {
+    setUnlockedSet(getVaultUnlockedProviders());
+    if (!user) {
+      setBlobsByProvider({});
+      setHasLegacyServerKey(false);
+      return;
+    }
+    try {
+      const res = await fetch('/api/keys/blob');
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        const map: Partial<Record<VaultAIProvider, EncryptedKeyBlob>> = {};
+        for (const b of data.blobs || []) {
+          map[b.provider as VaultAIProvider] = b;
+        }
+        setBlobsByProvider(map);
+        setHasLegacyServerKey(Boolean(data.hasLegacyServerKey));
+      }
+    } catch {
+      // ignore fetch issue
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
       const current = getByokKeys();
-      if (initialProvider) {
-        current.aiProvider = initialProvider;
-      }
       setKeys(current);
-      setSaveSuccess(false);
+      const prov: VaultAIProvider = initialProvider || 'gemini';
+      setSelectedProvider(prov);
+      setSelectedModel(VAULT_PROVIDER_META[prov].defaultModel);
+      setStatusMsg(null);
+      setApiKeyInput('');
+      setPassphrase('');
+      refreshVaultFromServer();
     }
-  }, [isOpen, initialProvider]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialProvider, user]);
 
   if (!isOpen) return null;
 
-  const toggleShow = (field: string) => {
-    setShowKeys((prev) => ({ ...prev, [field]: !prev[field] }));
+  const handleProviderSelect = (prov: VaultAIProvider) => {
+    setSelectedProvider(prov);
+    setSelectedModel(VAULT_PROVIDER_META[prov].defaultModel);
+    setStatusMsg(null);
   };
 
-  const handleProviderSelect = (provider: AIProvider) => {
-    const defaultModel = PROVIDER_LABELS[provider].defaultModel;
-    setKeys((prev) => ({
-      ...prev,
-      aiProvider: provider,
-      ...(provider === 'gemini' && !prev.geminiModel ? { geminiModel: defaultModel } : {}),
-      ...(provider === 'openrouter' && !prev.openrouterModel ? { openrouterModel: defaultModel } : {}),
-      ...(provider === 'mistral' && !prev.mistralModel ? { mistralModel: defaultModel } : {}),
-    }));
+  const handlePrefillLegacyLocalKey = () => {
+    const legacy =
+      selectedProvider === 'gemini'
+        ? keys.geminiKey
+        : selectedProvider === 'openrouter'
+        ? keys.openrouterKey
+        : selectedProvider === 'mistral'
+        ? keys.mistralKey
+        : '';
+    const candidate = legacy?.trim() || keys.geminiKey?.trim() || keys.openrouterKey?.trim() || keys.mistralKey?.trim() || '';
+    if (candidate) {
+      setApiKeyInput(candidate);
+      setStatusMsg({
+        kind: 'info',
+        text: 'Prefilled key from legacy storage. Choose a passphrase (12+ chars) and click Save & Encrypt.',
+      });
+    }
   };
 
-  const handleSave = () => {
+  const handleSaveEncrypted = async () => {
+    if (!user) {
+      setStatusMsg({ kind: 'err', text: 'Sign in first to store your encrypted AI key blob.' });
+      return;
+    }
+    if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
+      setStatusMsg({
+        kind: 'err',
+        text: `Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`,
+      });
+      return;
+    }
+    if (!apiKeyInput.trim()) {
+      setStatusMsg({ kind: 'err', text: 'Paste an API key first.' });
+      return;
+    }
+
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const blob = await encryptKeyBlob(selectedProvider, apiKeyInput.trim(), passphrase);
+      const res = await fetch('/api/keys/blob', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(blob),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setStatusMsg({ kind: 'err', text: data?.error || `Failed to save (${res.status})` });
+        return;
+      }
+
+      // Unlock in memory immediately; never store plain key or passphrase in storage
+      setUnlockedKeyInMemory(selectedProvider, apiKeyInput.trim());
+      if (selectedProvider !== 'anthropic') {
+        saveByokKeys({ aiProvider: selectedProvider, hasSkippedOnboarding: true });
+      }
+      setApiKeyInput('');
+      setPassphrase('');
+      await refreshVaultFromServer();
+      onVaultStatusChanged?.();
+      setStatusMsg({
+        kind: 'ok',
+        text: `Encrypted ${VAULT_PROVIDER_META[selectedProvider].name} key saved and unlocked in browser memory.`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Encryption failed',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnlock = async () => {
+    const blob = blobsByProvider[selectedProvider];
+    if (!blob) {
+      setStatusMsg({
+        kind: 'err',
+        text: `No encrypted key saved yet for ${VAULT_PROVIDER_META[selectedProvider].name}.`,
+      });
+      return;
+    }
+    if (!passphrase) {
+      setStatusMsg({ kind: 'err', text: 'Enter your passphrase to unlock.' });
+      return;
+    }
+
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      await unlockVault(blob, passphrase);
+      setPassphrase('');
+      setUnlockedSet(getVaultUnlockedProviders());
+      onVaultStatusChanged?.();
+      setStatusMsg({
+        kind: 'ok',
+        text: `Unlocked ${VAULT_PROVIDER_META[selectedProvider].name} in browser memory (locks after 30 min idle or sign-out).`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not unlock vault.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLock = () => {
+    lockVault(selectedProvider);
+    setUnlockedSet(getVaultUnlockedProviders());
+    onVaultStatusChanged?.();
+    setStatusMsg({ kind: 'info', text: `${VAULT_PROVIDER_META[selectedProvider].name} locked in memory.` });
+  };
+
+  const handleDeleteBlob = async () => {
+    if (!user) return;
+    if (!confirm(`Delete encrypted ${VAULT_PROVIDER_META[selectedProvider].name} key from your account?`)) {
+      return;
+    }
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/keys/blob?provider=${encodeURIComponent(selectedProvider)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setStatusMsg({ kind: 'err', text: data?.error || 'Delete failed' });
+        return;
+      }
+      lockVault(selectedProvider);
+      await refreshVaultFromServer();
+      onVaultStatusChanged?.();
+      setStatusMsg({
+        kind: 'ok',
+        text: `Deleted ${VAULT_PROVIDER_META[selectedProvider].name} key blob.`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    const keyToTest = getUnlockedKey(selectedProvider) || apiKeyInput.trim();
+    if (!keyToTest) {
+      setStatusMsg({
+        kind: 'err',
+        text: 'Unlock your saved key or paste a key above before testing.',
+      });
+      return;
+    }
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await testProviderConnection(selectedProvider, keyToTest, selectedModel);
+      setStatusMsg({ kind: res.ok ? 'ok' : 'err', text: res.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSportsKeys = () => {
     saveByokKeys({
       ...keys,
       hasSkippedOnboarding: true,
     });
-    setSaveSuccess(true);
-    setTimeout(() => {
-      setSaveSuccess(false);
-      onClose();
-    }, 1000);
+    setStatusMsg({ kind: 'ok', text: 'Sports data preferences updated.' });
   };
 
-  const handleClear = () => {
-    if (confirm('Are you sure you want to clear all your stored API keys?')) {
-      resetByokKeys();
-      setKeys(getByokKeys());
-    }
-  };
-
-  const activeAiValid = hasActiveAiKey(keys);
+  const currentProviderUnlocked = isVaultUnlocked(selectedProvider) || unlockedSet.includes(selectedProvider);
+  const currentBlobExists = Boolean(blobsByProvider[selectedProvider]);
   const sportsValid = hasSportsDataKeys(keys);
-
-  const activeProvider = keys.aiProvider;
-  const activeValidation = validateKeyFormat(
-    activeProvider,
-    activeProvider === 'gemini'
-      ? keys.geminiKey
-      : activeProvider === 'openrouter'
-      ? keys.openrouterKey
-      : keys.mistralKey
-  );
 
   return (
     <div
@@ -122,13 +316,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div>
               <h2 id="settings-modal-title" className="text-lg font-bold text-white flex items-center gap-2">
-                Bring Your Own Key (BYOK) Settings
+                AI Key Vault & Settings
                 <span className="text-[10px] font-semibold uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-full">
-                  Secure Local Storage
+                  Encrypted Browser Vault
                 </span>
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Keys remain in your private browser memory. Never shared or stored on remote servers.
+                Server stores only AES-GCM encrypted blobs. Plain keys stay only in browser memory.
               </p>
             </div>
           </div>
@@ -141,21 +335,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Status Highlights */}
+        {/* Status Bar & Tabs */}
         <div className="bg-slate-950/60 px-6 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-1.5">
-              <span className={`w-2 h-2 rounded-full ${activeAiValid ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-              <span className="text-slate-300 font-medium">AI Engine:</span>
-              <span className={activeAiValid ? 'text-emerald-400 font-bold' : 'text-amber-400'}>
-                {activeAiValid ? `${PROVIDER_LABELS[activeProvider].name} Ready` : 'Key Required (Guest Mode)'}
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  currentProviderUnlocked ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                }`}
+              />
+              <span className="text-slate-300 font-medium">Vault:</span>
+              <span className={currentProviderUnlocked ? 'text-emerald-400 font-bold' : 'text-amber-400'}>
+                {currentProviderUnlocked
+                  ? `${VAULT_PROVIDER_META[selectedProvider].name} Unlocked`
+                  : currentBlobExists
+                  ? 'Locked'
+                  : 'Not Set'}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className={`w-2 h-2 rounded-full ${sportsValid ? 'bg-emerald-400' : 'bg-slate-500'}`} />
               <span className="text-slate-300 font-medium">Sports Data:</span>
               <span className={sportsValid ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
-                {sportsValid ? 'Custom Feed Active' : 'Default / Test Feed'}
+                {sportsValid ? 'Custom Feed Active' : 'Default Feed'}
               </span>
             </div>
           </div>
@@ -170,7 +372,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
               }`}
             >
-              <Cpu className="w-3.5 h-3.5 inline mr-1" /> AI Model Keys
+              <Cpu className="w-3.5 h-3.5 inline mr-1" /> AI Key
             </button>
             <button
               type="button"
@@ -186,54 +388,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
-        {/* Content Body */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1 text-slate-300 text-sm">
+        {/* Body */}
+        <div className="p-6 overflow-y-auto space-y-5 flex-1 text-slate-300 text-sm">
           {activeTab === 'ai' ? (
-            <div className="space-y-6">
-              {/* Provider Selection */}
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5">
-                  Select Active AI Model Provider
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {(['gemini', 'openrouter', 'mistral'] as AIProvider[]).map((prov) => {
-                    const info = PROVIDER_LABELS[prov];
-                    const isSelected = activeProvider === prov;
-                    const hasKey = Boolean(
-                      prov === 'gemini'
-                        ? keys.geminiKey?.trim()
-                        : prov === 'openrouter'
-                        ? keys.openrouterKey?.trim()
-                        : keys.mistralKey?.trim()
-                    );
+            <div className="space-y-5">
+              {/* Legacy migration banner */}
+              {(hasLegacyLocalKey || hasLegacyServerKey) && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Move your key to the new vault</span>
+                  </div>
+                  {hasLegacyLocalKey && (
+                    <button
+                      type="button"
+                      onClick={handlePrefillLegacyLocalKey}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold"
+                    >
+                      Load into vault form
+                    </button>
+                  )}
+                </div>
+              )}
 
+              {/* Spending-limit & browser-session warning */}
+              <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Your key is used in this browser. Use a key with a spending limit. Anyone using this browser session while it is unlocked can use your key.
+                </span>
+              </div>
+
+              {/* Provider cards */}
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                  Provider
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {PROVIDERS.map((prov) => {
+                    const info = VAULT_PROVIDER_META[prov];
+                    const selected = selectedProvider === prov;
+                    const saved = Boolean(blobsByProvider[prov]);
+                    const unlocked = isVaultUnlocked(prov) || unlockedSet.includes(prov);
                     return (
                       <button
                         key={prov}
                         type="button"
                         onClick={() => handleProviderSelect(prov)}
-                        className={`relative p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
-                          isSelected
-                            ? 'bg-emerald-950/30 border-emerald-500 shadow-md ring-1 ring-emerald-500/50'
-                            : 'bg-slate-800/40 border-slate-700 hover:border-slate-600 hover:bg-slate-800/80'
+                        className={`p-3 rounded-xl border text-left transition-all ${
+                          selected
+                            ? 'bg-emerald-950/30 border-emerald-500 ring-1 ring-emerald-500/50'
+                            : 'bg-slate-800/40 border-slate-700 hover:border-slate-600'
                         }`}
                       >
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <span className={`font-bold text-sm ${isSelected ? 'text-emerald-400' : 'text-white'}`}>
-                              {info.name}
-                            </span>
-                            {hasKey && (
-                              <span className="w-2 h-2 rounded-full bg-emerald-400" title="Key stored" />
-                            )}
-                          </div>
-                          <p className="text-[11px] text-slate-400 leading-snug">{info.tag}</p>
-                        </div>
-                        <div className="mt-2.5 pt-2 border-t border-slate-700/50 flex items-center justify-between text-[11px]">
-                          <span className={hasKey ? 'text-emerald-400' : 'text-amber-400/90'}>
-                            {hasKey ? 'Key Configured' : 'Needs Key'}
-                          </span>
-                          {isSelected && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                        <div className="font-bold text-xs text-white truncate">{info.name}</div>
+                        <div className="text-[10px] text-slate-400 mt-0.5 truncate">{info.tag}</div>
+                        <div className="mt-2 text-[10px] font-semibold">
+                          {unlocked ? (
+                            <span className="text-emerald-400">Unlocked</span>
+                          ) : saved ? (
+                            <span className="text-amber-300">Saved (Locked)</span>
+                          ) : (
+                            <span className="text-slate-500">Empty</span>
+                          )}
                         </div>
                       </button>
                     );
@@ -241,238 +458,229 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Provider Key Inputs */}
+              {/* Model & Inputs */}
               <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-4">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-emerald-400" />
-                    <h3 className="font-semibold text-white">
-                      {PROVIDER_LABELS[activeProvider].name} Configuration
-                    </h3>
-                  </div>
+                  <span className="font-semibold text-white text-xs">
+                    {VAULT_PROVIDER_META[selectedProvider].name} Vault Controls
+                  </span>
                   <a
-                    href={PROVIDER_LABELS[activeProvider].getUrl}
+                    href={VAULT_PROVIDER_META[selectedProvider].getUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 underline underline-offset-2"
+                    className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 underline"
                   >
-                    Get API Key <ExternalLink className="w-3 h-3" />
+                    Get Key <ExternalLink className="w-3 h-3" />
                   </a>
                 </div>
 
-                {/* API Key Input */}
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-medium text-slate-300">
-                      {PROVIDER_LABELS[activeProvider].name} API Key
-                    </label>
-                    {activeValidation.valid && (
-                      <span className="text-[11px] text-emerald-400 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3" /> {activeValidation.message}
-                      </span>
-                    )}
-                    {!activeValidation.valid && (
-                      <span className="text-[11px] text-amber-400 flex items-center gap-1">
-                        <AlertCircle className="w-3 h-3" /> {activeValidation.message}
-                      </span>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <input
-                      type={showKeys[activeProvider] ? 'text' : 'password'}
-                      value={
-                        activeProvider === 'gemini'
-                          ? keys.geminiKey
-                          : activeProvider === 'openrouter'
-                          ? keys.openrouterKey
-                          : keys.mistralKey
-                      }
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (activeProvider === 'gemini') setKeys((p) => ({ ...p, geminiKey: val }));
-                        else if (activeProvider === 'openrouter') setKeys((p) => ({ ...p, openrouterKey: val }));
-                        else setKeys((p) => ({ ...p, mistralKey: val }));
-                      }}
-                      placeholder={`Paste your ${PROVIDER_LABELS[activeProvider].name} key here...`}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => toggleShow(activeProvider)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-                    >
-                      {showKeys[activeProvider] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Model Selector for Active Provider */}
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Preferred Model
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Model (for Test / Calls)
                   </label>
                   <select
-                    value={
-                      activeProvider === 'gemini'
-                        ? keys.geminiModel || PROVIDER_LABELS.gemini.defaultModel
-                        : activeProvider === 'openrouter'
-                        ? keys.openrouterModel || PROVIDER_LABELS.openrouter.defaultModel
-                        : keys.mistralModel || PROVIDER_LABELS.mistral.defaultModel
-                    }
-                    onChange={(e) => {
-                      const m = e.target.value;
-                      if (activeProvider === 'gemini') setKeys((p) => ({ ...p, geminiModel: m }));
-                      else if (activeProvider === 'openrouter') setKeys((p) => ({ ...p, openrouterModel: m }));
-                      else setKeys((p) => ({ ...p, mistralModel: m }));
-                    }}
+                    value={selectedModel}
+                    onChange={(e) => setSelectedModel(e.target.value)}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
                   >
-                    {POPULAR_MODELS[activeProvider].map((mod) => (
-                      <option key={mod.id} value={mod.id}>
-                        {mod.label} ({mod.id})
+                    {VAULT_PROVIDER_META[selectedProvider].models.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} ({m.id})
                       </option>
                     ))}
                   </select>
                 </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    API Key (needed only when saving a new encrypted blob)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showApiKey ? 'text' : 'password'}
+                      value={apiKeyInput}
+                      onChange={(e) => setApiKeyInput(e.target.value)}
+                      placeholder={`Paste ${VAULT_PROVIDER_META[selectedProvider].name} API key...`}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white placeholder-slate-500 font-mono pr-10 focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowApiKey(!showApiKey)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    >
+                      {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Vault Passphrase (minimum {MIN_PASSPHRASE_LENGTH} characters)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassphrase ? 'text' : 'password'}
+                      value={passphrase}
+                      onChange={(e) => setPassphrase(e.target.value)}
+                      placeholder="12+ character passphrase to encrypt/unlock"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white placeholder-slate-500 font-mono pr-10 focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassphrase(!showPassphrase)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    >
+                      {showPassphrase ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleSaveEncrypted}
+                    className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                    Save
+                  </button>
+
+                  {currentBlobExists && !currentProviderUnlocked && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleUnlock}
+                      className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      Unlock
+                    </button>
+                  )}
+
+                  {currentProviderUnlocked && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleLock}
+                      className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs flex items-center gap-1.5 border border-slate-700"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      Lock
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleTestConnection}
+                    className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-semibold text-xs flex items-center gap-1.5 border border-slate-700"
+                  >
+                    <Wifi className="w-3.5 h-3.5" />
+                    Test connection
+                  </button>
+
+                  {currentBlobExists && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleDeleteBlob}
+                      className="px-3.5 py-2 rounded-lg text-rose-400 hover:bg-rose-500/10 font-semibold text-xs flex items-center gap-1.5 ml-auto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ) : (
-            <div className="space-y-6">
-              {/* Sports Data Keys */}
-              <div>
-                <h3 className="font-bold text-white text-base mb-1 flex items-center gap-2">
-                  <Database className="w-4 h-4 text-emerald-400" /> Sports Data API Credentials
-                </h3>
-                <p className="text-xs text-slate-400 mb-4">
-                  Power real-time team statistics, historical Head-to-Head (H2H) results, and squad injury analysis.
-                </p>
-              </div>
-
-              {/* TheSportsDB */}
+            <div className="space-y-5">
               <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between">
-                  <div>
-                    <span className="font-semibold text-white text-xs block">THESPORTSDB_API_KEY</span>
-                    <span className="text-[11px] text-slate-400">Head-to-head match history & team form scores</span>
-                  </div>
-                  <a
-                    href="https://www.thesportsdb.com/api.php"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 underline underline-offset-2"
-                  >
-                    Get Key <ExternalLink className="w-3 h-3" />
-                  </a>
+                  <span className="font-semibold text-white text-xs">THESPORTSDB_API_KEY</span>
+                  <span className="text-[11px] text-slate-400">H2H & team form</span>
                 </div>
-
                 <div className="relative">
                   <input
-                    type={showKeys.thesportsdb ? 'text' : 'password'}
+                    type={showSportsKeys.thesportsdb ? 'text' : 'password'}
                     value={keys.theSportsDbKey}
                     onChange={(e) => setKeys((p) => ({ ...p, theSportsDbKey: e.target.value }))}
-                    placeholder="Enter key (leave empty to use default free tier '3')"
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-500 pr-10"
+                    placeholder="Enter key (empty uses public test key '3')"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono pr-10"
                   />
                   <button
                     type="button"
-                    onClick={() => toggleShow('thesportsdb')}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    onClick={() => setShowSportsKeys((s) => ({ ...s, thesportsdb: !s.thesportsdb }))}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
                   >
-                    {showKeys.thesportsdb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showSportsKeys.thesportsdb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-500">
-                  Tip: Key &apos;3&apos; is the public free tier for testing; a Patreon key unlocks full live league depth.
-                </p>
               </div>
 
-              {/* API-FOOTBALL */}
               <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between">
-                  <div>
-                    <span className="font-semibold text-white text-xs block">API_FOOTBALL_KEY</span>
-                    <span className="text-[11px] text-slate-400">RapidAPI / api-sports key for squad injuries & lineup drag</span>
-                  </div>
-                  <a
-                    href="https://www.api-football.com/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 underline underline-offset-2"
-                  >
-                    Get Key <ExternalLink className="w-3 h-3" />
-                  </a>
+                  <span className="font-semibold text-white text-xs">API_FOOTBALL_KEY</span>
+                  <span className="text-[11px] text-slate-400">Squad injuries & stats</span>
                 </div>
-
                 <div className="relative">
                   <input
-                    type={showKeys.apifootball ? 'text' : 'password'}
+                    type={showSportsKeys.apifootball ? 'text' : 'password'}
                     value={keys.apiFootballKey}
                     onChange={(e) => setKeys((p) => ({ ...p, apiFootballKey: e.target.value }))}
-                    placeholder="Paste your RapidAPI or API-Football key..."
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-500 pr-10"
+                    placeholder="Paste API-Football key..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono pr-10"
                   />
                   <button
                     type="button"
-                    onClick={() => toggleShow('apifootball')}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    onClick={() => setShowSportsKeys((s) => ({ ...s, apifootball: !s.apifootball }))}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
                   >
-                    {showKeys.apifootball ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showSportsKeys.apifootball ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={handleSaveSportsKeys}
+                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
+              >
+                Save Sports Keys
+              </button>
             </div>
           )}
 
-          {/* Security Guarantee Note */}
-          <div className="p-3.5 rounded-xl bg-slate-800/40 border border-slate-800 flex items-start gap-3 text-xs text-slate-400">
-            <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold text-slate-200 mb-0.5">Zero-Telemetry Privacy Guarantee</p>
-              <p>
-                All BYOK keys are held in your browser&apos;s localStorage and transmitted only over encrypted TLS directly to the designated AI endpoints. No third-party data tracking.
-              </p>
+          {statusMsg && (
+            <div
+              className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+                statusMsg.kind === 'ok'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : statusMsg.kind === 'err'
+                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+            >
+              {statusMsg.kind === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{statusMsg.text}</span>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-slate-950 border-t border-slate-800 flex items-center justify-end">
           <button
             type="button"
-            onClick={handleClear}
-            className="px-3 py-2 text-xs font-medium text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 rounded-lg transition-colors flex items-center gap-1.5"
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white rounded-lg bg-slate-800 hover:bg-slate-700 transition-colors"
           >
-            <Trash2 className="w-3.5 h-3.5" /> Clear All Keys
+            Close
           </button>
-
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              className={`px-5 py-2 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 shadow-md ${
-                saveSuccess
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold'
-              }`}
-            >
-              {saveSuccess ? (
-                <>
-                  <Check className="w-3.5 h-3.5" /> Keys Saved!
-                </>
-              ) : (
-                <>
-                  <Save className="w-3.5 h-3.5" /> Save Keys & Unlock
-                </>
-              )}
-            </button>
-          </div>
         </div>
       </div>
     </div>

@@ -142,13 +142,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     const cfg = BOOKIE_CONFIGS[result.destinationBookie];
     const content = [
       `=============================================`,
-      `  LOTTOBET - MULTI-BOOKIE ACCUMULATOR SLIP   `,
+      `  LOTTOBET - SPORTYBET ACCUMULATOR SLIP      `,
       `=============================================`,
-      `Target Company: ${cfg.name} (${result.destinationBookie})`,
+      `Bookmaker: ${cfg.name} (${result.destinationBookie})`,
       `Official Booking Code: ${result.bookingCode}`,
       `Total Matches: ${selections.length}`,
       `Total Odds: ${totalOdds.toLocaleString()}x`,
-      `Bonus Boost: +${bonusPct}% (${cfg.bonusLabel})`,
+      `Bonus Estimate: +${bonusPct}% (${cfg.bonusLabel})`,
       `Stake: KES ${stake}`,
       `Est. Total Return: KES ${estPayout.toLocaleString()}`,
       `Generated: ${new Date(result.generatedAt).toLocaleString()}`,
@@ -181,7 +181,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-white">Generate Booking Code</h3>
-              <p className="text-xs text-slate-400">Target Kenya Bookmakers (SportyBet)</p>
+              <p className="text-xs text-slate-400">SportyBet Kenya (football booking codes)</p>
             </div>
           </div>
           <button

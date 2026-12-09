@@ -3,10 +3,10 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: 'LottoBet - Odds Filter & Betslip Generator',
-  description: 'Multi-bookie odds filter and betslip generator with AI analysis for SportyBet, betPawa, 1xBet, Mozzart Bet, and SportPesa Kenya.',
+  description: 'SportyBet Kenya odds filter and betslip generator across Football, Tennis, and Basketball.',
   openGraph: {
     title: 'LottoBet - Odds Filter & Betslip Generator',
-    description: 'Multi-bookie odds filter and betslip generator with AI analysis for SportyBet, betPawa, 1xBet, Mozzart Bet, and SportPesa Kenya.',
+    description: 'SportyBet Kenya odds filter and betslip generator across Football, Tennis, and Basketball.',
     siteName: 'LottoBet',
   },
 };

@@ -1,26 +1,26 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { SavedBetslip } from '@/types';
-import { MatchResult, evaluateSavedSlip, SlipEvaluationResult } from '@/lib/resultsFetcher';
+import { SavedBetslip, SelectedPick } from '@/types';
+import {
+  MatchResult,
+  evaluateSavedSlip,
+  extractUniqueKickoffDates,
+} from '@/lib/resultsFetcher';
+import { updateSavedSlip } from '@/lib/storage';
 import {
   X,
   Calendar,
-  CheckCircle2,
-  XCircle,
-  Clock,
-  Search,
   RefreshCw,
   Trophy,
   Bookmark,
-  ShieldCheck,
   User,
   ChevronDown,
   ChevronUp,
-  Layers,
-  Sparkles,
   Lock,
   ArrowRight,
+  Search,
+  Edit3,
 } from 'lucide-react';
 
 interface ResultsModalProps {
@@ -29,6 +29,7 @@ interface ResultsModalProps {
   savedSlips: SavedBetslip[];
   username: string | null;
   onOpenAuth: () => void;
+  onSlipsChanged?: () => void;
 }
 
 export const ResultsModal: React.FC<ResultsModalProps> = ({
@@ -37,17 +38,21 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
   savedSlips,
   username,
   onOpenAuth,
+  onSlipsChanged,
 }) => {
   const [activeTab, setActiveTab] = useState<'yesterday' | 'saved'>('yesterday');
   const [results, setResults] = useState<MatchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sourceAttribution, setSourceAttribution] = useState<string>('TheSportsDB & ESPN Feeds');
+  const [sourceAttribution, setSourceAttribution] = useState<string>('TheSportsDB & ESPN');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedLeague, setSelectedLeague] = useState('ALL');
   const [expandedSlipId, setExpandedSlipId] = useState<string | null>(null);
 
-  // Compute yesterday's date in YYYY-MM-DD
+  const [editingLegKey, setEditingLegKey] = useState<string | null>(null);
+  const [homeScoreInput, setHomeScoreInput] = useState<string>('0');
+  const [awayScoreInput, setAwayScoreInput] = useState<string>('0');
+
   const yesterdayStr = useMemo(() => {
     const d = new Date(Date.now() - 24 * 60 * 60 * 1000);
     return d.toISOString().split('T')[0];
@@ -55,11 +60,29 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
 
   const [selectedDate, setSelectedDate] = useState(yesterdayStr);
 
-  const loadResults = async (date: string) => {
+  const pendingDatesKey = useMemo(() => {
+    const allPendingPicks: SelectedPick[] = [];
+    for (const s of savedSlips) {
+      for (const leg of s.selections) {
+        allPendingPicks.push(leg);
+      }
+    }
+    const dates = extractUniqueKickoffDates(allPendingPicks);
+    if (!dates.includes(selectedDate)) {
+      dates.unshift(selectedDate);
+    }
+    return dates.slice(0, 5).join(',');
+  }, [savedSlips, selectedDate]);
+
+  const loadResults = async (datesCsv: string, singleDate: string) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/results?date=${date}`);
+      const endpoint =
+        activeTab === 'saved' && datesCsv
+          ? `/api/results?dates=${encodeURIComponent(datesCsv)}`
+          : `/api/results?date=${encodeURIComponent(singleDate)}`;
+      const res = await fetch(endpoint);
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Failed to fetch match results');
@@ -76,11 +99,11 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      loadResults(selectedDate);
+      loadResults(pendingDatesKey, selectedDate);
     }
-  }, [isOpen, selectedDate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, selectedDate, activeTab]);
 
-  // Extract available leagues
   const leagues = useMemo(() => {
     const set = new Set<string>();
     results.forEach((r) => {
@@ -89,7 +112,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
     return Array.from(set).sort();
   }, [results]);
 
-  // Filtered match results
   const filteredResults = useMemo(() => {
     return results.filter((r) => {
       if (selectedLeague !== 'ALL' && r.league !== selectedLeague) return false;
@@ -105,23 +127,44 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
     });
   }, [results, selectedLeague, searchQuery]);
 
-  // Evaluated saved betslips
   const evaluatedSlips = useMemo(() => {
-    return savedSlips.map((slip) => {
-      const evaluation = evaluateSavedSlip(slip.id, slip.selections, results);
-      return {
-        slip,
-        evaluation,
-      };
-    });
+    return savedSlips.map((slip) => ({
+      slip,
+      evaluation: evaluateSavedSlip(slip.id, slip.selections, results),
+    }));
   }, [savedSlips, results]);
+
+  const handleSaveManualScore = (slip: SavedBetslip, legIndex: number) => {
+    const h = parseInt(homeScoreInput, 10);
+    const a = parseInt(awayScoreInput, 10);
+    if (isNaN(h) || isNaN(a) || h < 0 || a < 0) return;
+
+    const updatedSelections = slip.selections.map((sel, i) =>
+      i === legIndex ? { ...sel, manualScore: { homeScore: h, awayScore: a } } : sel
+    );
+    updateSavedSlip(slip.id, { selections: updatedSelections });
+    setEditingLegKey(null);
+    onSlipsChanged?.();
+  };
+
+  const handleManualSettleStatus = (
+    slip: SavedBetslip,
+    legIndex: number,
+    status: 'WON' | 'LOST' | 'VOID'
+  ) => {
+    const updatedSelections = slip.selections.map((sel, i) =>
+      i === legIndex ? { ...sel, manualStatus: status } : sel
+    );
+    updateSavedSlip(slip.id, { selections: updatedSelections });
+    setEditingLegKey(null);
+    onSlipsChanged?.();
+  };
 
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="bg-[#0e1626] border border-slate-700/80 rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
-        {/* Header */}
         <div className="p-4 sm:p-5 bg-[#090f1a] border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
@@ -129,10 +172,10 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                Match Results & Saved Betslip Tracking
+                Match Results &amp; Saved Betslip Tracking
               </h2>
               <p className="text-xs text-slate-400 flex items-center gap-2">
-                <span>Free credible data feed:</span>
+                <span>Data feed:</span>
                 <span className="text-amber-400 font-mono font-semibold">{sourceAttribution}</span>
               </p>
             </div>
@@ -146,7 +189,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
           </button>
         </div>
 
-        {/* Tab Switcher & Quick Date Bar */}
         <div className="p-3 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2">
             <button
@@ -158,7 +200,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               }`}
             >
               <Calendar className="w-3.5 h-3.5" />
-              <span>Yesterday&apos;s Results ({results.length})</span>
+              <span>Results ({results.length})</span>
             </button>
 
             <button
@@ -179,7 +221,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
             </button>
           </div>
 
-          {/* Date Picker & Refresh */}
           <div className="flex items-center gap-2">
             <span className="text-slate-400 font-mono text-[11px] hidden sm:inline">Date:</span>
             <input
@@ -191,7 +232,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-200 font-mono text-xs focus:outline-none focus:border-amber-400"
             />
             <button
-              onClick={() => loadResults(selectedDate)}
+              onClick={() => loadResults(pendingDatesKey, selectedDate)}
               disabled={loading}
               className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700 text-xs transition-colors"
               title="Refresh results feed"
@@ -201,10 +242,8 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
           </div>
         </div>
 
-        {/* Tab 1: Yesterday's Match Results */}
         {activeTab === 'yesterday' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-            {/* Search & League Filter */}
             <div className="flex flex-col sm:flex-row gap-2.5">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -234,7 +273,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
             {loading && (
               <div className="py-12 text-center text-slate-400 space-y-2">
                 <RefreshCw className="w-6 h-6 animate-spin mx-auto text-amber-400" />
-                <p className="text-xs">Fetching verified match scores from free credible sources...</p>
+                <p className="text-xs">Fetching verified match scores...</p>
               </div>
             )}
 
@@ -248,11 +287,10 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               <div className="py-12 text-center text-slate-400 space-y-2">
                 <Calendar className="w-8 h-8 mx-auto text-slate-600" />
                 <p className="text-sm font-semibold text-slate-300">No match records found for this date.</p>
-                <p className="text-xs text-slate-500">Try changing the date selector above or checking back later.</p>
+                <p className="text-xs text-slate-500">Try changing the date selector above.</p>
               </div>
             )}
 
-            {/* Results Grid */}
             {!loading && filteredResults.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {filteredResults.map((match) => (
@@ -268,12 +306,12 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                         className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
                           match.status === 'FINISHED'
                             ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                            : match.status === 'POSTPONED'
+                            : match.status === 'POSTPONED' || match.status === 'CANCELLED'
                             ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
                             : 'bg-blue-500/10 text-blue-400 border border-blue-500/20'
                         }`}
                       >
-                        {match.status === 'FINISHED' ? 'FT (Finished)' : match.status}
+                        {match.status === 'FINISHED' ? 'FT' : match.status}
                       </span>
                     </div>
 
@@ -297,21 +335,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                         <span className="text-xs font-mono text-slate-500">-</span>
                       )}
                     </div>
-
-                    {/* Quick Outcome Breakdown */}
-                    {match.homeScore !== null && match.awayScore !== null && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px] font-mono text-slate-400">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/60">
-                          Winner: <strong className="text-white">{match.winner === '1' ? 'Home' : match.winner === '2' ? 'Away' : 'Draw (X)'}</strong>
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/60">
-                          Goals: <strong className="text-white">{match.totalGoals}</strong>
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/60">
-                          BTTS: <strong className={match.btts ? 'text-emerald-400' : 'text-slate-300'}>{match.btts ? 'Yes (GG)' : 'No (NG)'}</strong>
-                        </span>
-                      </div>
-                    )}
                   </div>
                 ))}
               </div>
@@ -319,10 +342,8 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
           </div>
         )}
 
-        {/* Tab 2: Saved Betslip Results */}
         {activeTab === 'saved' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-            {/* If NOT LOGGED IN, Indicate clearly */}
             {!username ? (
               <div className="p-8 text-center space-y-4 bg-slate-900/60 border border-slate-800 rounded-2xl max-w-lg mx-auto my-6">
                 <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
@@ -331,7 +352,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                 <div>
                   <h3 className="text-base font-bold text-white">Login Required for Saved Betslip Results</h3>
                   <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                    Sign in with your username and password to track your saved betslips, evaluate winning and losing legs against verified match results, and monitor profit/loss history.
+                    Sign in to track your saved betslips and grade matches against real scores.
                   </p>
                 </div>
                 <div className="pt-2">
@@ -347,19 +368,12 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-500">
-                  (You can still view Yesterday&apos;s Match Results on the first tab without logging in.)
-                </p>
               </div>
             ) : (
-              // Logged in view
               <div className="space-y-4">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
                   <span className="text-slate-300 font-semibold">
                     Saved Betslips for <strong className="text-emerald-400 font-mono">@{username}</strong> ({savedSlips.length})
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    Graded against credible live &amp; finished results
                   </span>
                 </div>
 
@@ -367,9 +381,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                   <div className="py-12 text-center text-slate-400 space-y-2">
                     <Bookmark className="w-8 h-8 mx-auto text-slate-600" />
                     <p className="text-sm font-semibold text-slate-300">No saved betslips found.</p>
-                    <p className="text-xs text-slate-500">
-                      Build a slip in the selecting area and click &quot;Save Slip&quot; to track results here.
-                    </p>
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -380,7 +391,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                           key={slip.id}
                           className="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden hover:border-slate-700 transition-all"
                         >
-                          {/* Card Header */}
                           <div
                             onClick={() => setExpandedSlipId(isExpanded ? null : slip.id)}
                             className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer select-none gap-3"
@@ -390,21 +400,18 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                                 <h4 className="text-xs sm:text-sm font-bold text-white truncate">
                                   {slip.name}
                                 </h4>
-                                {/* Slip Status Badge */}
                                 <span
                                   className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
                                     evaluation.status === 'WON'
                                       ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                                       : evaluation.status === 'LOST'
                                       ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                      : evaluation.status === 'VOID'
+                                      ? 'bg-slate-700/40 text-slate-300 border-slate-600'
                                       : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                                   }`}
                                 >
-                                  {evaluation.status === 'WON'
-                                    ? '🎉 SLIP WON'
-                                    : evaluation.status === 'LOST'
-                                    ? '❌ SLIP LOST'
-                                    : '⏳ IN PLAY / PENDING'}
+                                  {evaluation.status}
                                 </span>
                               </div>
 
@@ -414,13 +421,13 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                                 <span>Total Odds: <strong className="text-emerald-400 font-bold">{slip.totalOdds}x</strong></span>
                                 <span>•</span>
                                 <span>
-                                  Hits: <strong className="text-emerald-400">{evaluation.legsWon}</strong> / {slip.selections.length}
+                                  Won: <strong className="text-emerald-400">{evaluation.legsWon}</strong> / {slip.selections.length}
                                 </span>
                                 {evaluation.legsLost > 0 && (
                                   <>
                                     <span>•</span>
                                     <span className="text-red-400 font-bold">
-                                      Failed Legs: {evaluation.legsLost}
+                                      Lost: {evaluation.legsLost}
                                     </span>
                                   </>
                                 )}
@@ -436,40 +443,142 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                             </div>
                           </div>
 
-                          {/* Expanded Leg Breakdown */}
                           {isExpanded && (
                             <div className="p-3 bg-slate-950/60 border-t border-slate-800 space-y-2">
-                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                                Individual Leg Breakdown:
-                              </span>
-                              {evaluation.legs.map(({ pick, evaluation: legEval }, idx) => (
-                                <div
-                                  key={pick.gameId || idx}
-                                  className="flex items-center justify-between p-2.5 bg-slate-900/60 rounded-lg text-xs gap-3 border border-slate-800/80"
-                                >
-                                  <div className="min-w-0">
-                                    <p className="font-semibold text-white truncate">
-                                      {pick.homeTeam} vs {pick.awayTeam}
-                                    </p>
-                                    <p className="text-[11px] text-slate-400">
-                                      {pick.league} • <strong className="text-slate-300">{pick.marketName} ({pick.pick})</strong> @{pick.odd.toFixed(2)}
-                                    </p>
-                                  </div>
+                              {evaluation.legs.map(({ pick, evaluation: legEval }, idx) => {
+                                const legKey = `${slip.id}:${idx}`;
+                                const isEditing = editingLegKey === legKey;
+                                const isOtherSport =
+                                  pick.sport === 'tennis' || pick.sport === 'basketball';
+                                const outcomeLabel =
+                                  legEval.status === 'WON'
+                                    ? 'Won'
+                                    : legEval.status === 'LOST'
+                                    ? 'Lost'
+                                    : legEval.status === 'VOID'
+                                    ? 'Void'
+                                    : 'Pending';
 
-                                  <div className="flex items-center gap-2 shrink-0 text-right">
-                                    <span className="text-[11px] text-slate-300 font-mono">
-                                      {legEval.explanation}
-                                    </span>
-                                    {legEval.status === 'WON' ? (
-                                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                                    ) : legEval.status === 'LOST' ? (
-                                      <XCircle className="w-4 h-4 text-red-400" />
-                                    ) : (
-                                      <Clock className="w-4 h-4 text-amber-400" />
+                                return (
+                                  <div
+                                    key={pick.gameId || idx}
+                                    className="p-2.5 bg-slate-900/60 rounded-lg text-xs border border-slate-800/80 space-y-2"
+                                  >
+                                    <div className="flex items-center justify-between gap-3">
+                                      <div className="flex items-center gap-2.5 min-w-0">
+                                        <span className="px-2 py-0.5 rounded-md text-[11px] font-bold text-blue-400 border border-blue-500/40 bg-blue-500/10 shrink-0">
+                                          {pick.pick}
+                                        </span>
+                                        <div className="min-w-0">
+                                          <p className="font-semibold text-white truncate">
+                                            {pick.homeTeam} vs {pick.awayTeam}
+                                          </p>
+                                          <p className="text-[11px] text-slate-400 truncate">
+                                            {pick.league} · {pick.marketName} @{pick.odd.toFixed(2)}
+                                          </p>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        {!legEval.hasRealScore && !isEditing && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingLegKey(legKey);
+                                              setHomeScoreInput(
+                                                pick.manualScore ? String(pick.manualScore.homeScore) : '0'
+                                              );
+                                              setAwayScoreInput(
+                                                pick.manualScore ? String(pick.manualScore.awayScore) : '0'
+                                              );
+                                            }}
+                                            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1"
+                                          >
+                                            <Edit3 className="w-3 h-3" />
+                                            <span>{isOtherSport ? 'Settle manually' : 'Edit Score'}</span>
+                                          </button>
+                                        )}
+
+                                        <span
+                                          className={`px-2 py-0.5 rounded text-[11px] font-bold font-mono ${
+                                            legEval.status === 'WON'
+                                              ? 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/30'
+                                              : legEval.status === 'LOST'
+                                              ? 'text-red-400 bg-red-500/10 border border-red-500/30'
+                                              : legEval.status === 'VOID'
+                                              ? 'text-slate-300 bg-slate-800 border border-slate-700'
+                                              : 'text-amber-400 bg-amber-500/10 border border-amber-500/30'
+                                          }`}
+                                        >
+                                          {outcomeLabel}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {!legEval.hasRealScore && isEditing && (
+                                      <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center gap-2">
+                                        {isOtherSport ? (
+                                          <>
+                                            <span className="text-[11px] text-slate-400">Settle manually:</span>
+                                            {(['WON', 'LOST', 'VOID'] as const).map((st) => (
+                                              <button
+                                                key={st}
+                                                type="button"
+                                                onClick={() => handleManualSettleStatus(slip, idx, st)}
+                                                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold"
+                                              >
+                                                {st === 'WON' ? 'Won' : st === 'LOST' ? 'Lost' : 'Void'}
+                                              </button>
+                                            ))}
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingLegKey(null)}
+                                              className="px-2 py-1 text-[11px] text-slate-400 hover:text-white"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <span className="text-[11px] text-slate-400">Score:</span>
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              value={homeScoreInput}
+                                              onChange={(e) => setHomeScoreInput(e.target.value)}
+                                              aria-label="Home score"
+                                              className="w-14 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white font-mono"
+                                            />
+                                            <span className="text-slate-500">-</span>
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              value={awayScoreInput}
+                                              onChange={(e) => setAwayScoreInput(e.target.value)}
+                                              aria-label="Away score"
+                                              className="w-14 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white font-mono"
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={() => handleSaveManualScore(slip, idx)}
+                                              className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-[11px] font-bold"
+                                            >
+                                              Save
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingLegKey(null)}
+                                              className="px-2 py-1 text-[11px] text-slate-400 hover:text-white"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </>
+                                        )}
+                                      </div>
                                     )}
                                   </div>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           )}
                         </div>

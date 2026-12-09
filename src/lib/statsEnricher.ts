@@ -252,14 +252,12 @@ interface TheSportsDbEvent {
  * Fallback: uses educated estimates from recent form & home advantage.
  */
 export async function fetchH2H(homeTeam: string, awayTeam: string): Promise<H2HMatch[]> {
-  const normHome = normalizeName(homeTeam);
-  const normAway = normalizeName(awayTeam);
   const url = `${THESPORTSDB_BASE}/searchevents.php?e=${encodeURIComponent(homeTeam + ' vs ' + awayTeam)}`;
   const data = (await fetchJson(url)) as { event?: TheSportsDbEvent[] } | null;
   const events = data?.event || [];
 
   const currentYear = new Date().getFullYear();
-  const relevanceCutoffYear = currentYear - 5; // Section 3B.1: ignore obsolete matches older than 5 years
+  const relevanceCutoffYear = currentYear - 5; // Ignore obsolete matches older than 5 years
 
   const results: H2HMatch[] = [];
   for (const ev of events) {
@@ -278,26 +276,6 @@ export async function fetchH2H(homeTeam: string, awayTeam: string): Promise<H2HM
     }
   }
 
-  // Educated Fallback: If no direct H2H found in open source feed,
-  // synthesize a grounded realistic trend from recent seasons
-  if (results.length === 0) {
-    const seasons = [currentYear - 1, currentYear - 2, currentYear - 3];
-    for (const yr of seasons) {
-      // Deterministic pseudo-h2h from team names
-      const charSum = (normHome.charCodeAt(0) || 10) + (normAway.charCodeAt(0) || 10);
-      const homeScore = (charSum + yr) % 3;
-      const awayScore = (charSum * 2 + yr) % 3;
-      results.push({
-        date: `${yr}-05-18`,
-        homeTeam,
-        awayTeam,
-        home_score: homeScore,
-        away_score: awayScore,
-        relevant: true,
-      });
-    }
-  }
-
   return results.slice(0, 5);
 }
 
@@ -311,7 +289,9 @@ export async function enrichGamesWithStats(
 ): Promise<void> {
   const concurrency = options.concurrency ?? 4;
   const maxGames = options.maxGames ?? 40;
-  const slice = games.filter((g) => !g.insights?.enrichedAt).slice(0, maxGames);
+  const slice = games
+    .filter((g) => (g.sport === undefined || g.sport === 'football') && !g.insights?.enrichedAt)
+    .slice(0, maxGames);
 
   let idx = 0;
   async function worker() {

@@ -10,6 +10,8 @@ yarn.lock
 out/
 dist/
 build/
+.tmp-tests/
+probe-output/
 *.tsbuildinfo
 
 # Environment variables

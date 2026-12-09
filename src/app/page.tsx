@@ -1,16 +1,37 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { StandardGame, FilterCriteria, SelectedPick, BookieId, UserProfile } from '@/types';
-import { DEFAULT_FILTER_CRITERIA, BOOKIE_CONFIGS } from '@/lib/constants';
+import { BookieId, FilterStateV2, FilterTemplate, SelectedPick, Sport, SportLeagues, StandardGame, StrategyId, UserProfile } from '@/types';
+import type { LegModelEstimate } from '@/lib/poissonModel';
+import { STRATEGIES_META, StrategyRunResult, runPickStrategy } from '@/lib/strategies';
+import { parseOddsInstruction } from '@/lib/targeting';
+import { BOOKIE_CONFIGS } from '@/lib/constants';
+import {
+  AvailableGamesDisplayFilter,
+  DEFAULT_DISPLAY_FILTER,
+  DEFAULT_FILTER_STATE_V2,
+  DEFAULT_TEMPLATES,
+  createDefaultFilterStateV2,
+  listActiveCardOptions,
+  migrateFilterState,
+} from '@/lib/filter-state';
+import {
+  mergeServerAndLocalTemplates,
+  readLocalTemplates,
+  sanitizeStoredTemplates,
+  saveTemplateFlow,
+  writeLocalTemplates,
+} from '@/lib/templates';
 import {
   evaluateAndFilterGames,
+  applyDisplayFilters,
   pickRandomSelections,
   pickSmartSelections,
   mergePicksIntoSlip,
   calculateAccumulatorOdds,
   removeLeastPreferredPicks,
 } from '@/lib/filterEngine';
+import { groupLeaguesBySport } from '@/lib/sportybetParser';
 import { FilterBar } from '@/components/FilterBar';
 import { GameCard } from '@/components/GameCard';
 import { BetslipDrawer } from '@/components/BetslipDrawer';
@@ -26,8 +47,30 @@ import { SettingsModal } from '@/components/SettingsModal';
 import { OnboardingModal } from '@/components/OnboardingModal';
 import { TopAlertBanner } from '@/components/TopAlertBanner';
 import { KeyGuardModal } from '@/components/KeyGuardModal';
-import { getCurrentUser, signOutUser, listSavedSlips } from '@/lib/storage';
-import { getByokKeys, hasActiveAiKey, BYOK_CHANGED_EVENT } from '@/lib/byokStorage';
+import {
+  getCurrentUser,
+  signOutUser,
+  listSavedSlips,
+  saveBetslip,
+  updateSavedSlip,
+  deleteSavedSlip,
+} from '@/lib/storage';
+import { getByokKeys, BYOK_CHANGED_EVENT } from '@/lib/byokStorage';
+import { isVaultUnlocked, lockVault, getVaultUnlockedProviders } from '@/lib/key-vault';
+import { ResearchNotesModal, NotePrefill } from '@/components/ResearchNotesModal';
+import {
+  MAX_GAME_NOTES_CHARS,
+  MAX_RUN_NOTES_CHARS,
+  ResearchNote,
+  ValidatedSignalSummary,
+  selectNotesForGame,
+} from '@/lib/research';
+import { DEFAULT_GUARDRAILS, normalizeGuardrails, PickGuardrails } from '@/lib/guardrails';
+import { copyTextToClipboard } from '@/lib/clipboard';
+import { AgentExecutionHooks } from '@/lib/agentActions';
+import { buildPickLogEntries } from '@/lib/pickLog';
+import { runPreparedBrowserAiJob } from '@/lib/llm/browserJobRunner';
+import type { ValidatedResearchSignal } from '@/lib/strategies';
 import { ByokKeys } from '@/types';
 import {
   Dices,
@@ -63,13 +106,32 @@ function useDebouncedValue<T>(value: T, delay: number): T {
 
 export default function HomePage() {
   const [games, setGames] = useState<StandardGame[]>([]);
+  const [leaguesBySport, setLeaguesBySport] = useState<SportLeagues | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>('');
 
-  const [criteria, setCriteria] = useState<FilterCriteria>(DEFAULT_FILTER_CRITERIA);
+  const [criteria, setCriteria] = useState<FilterStateV2>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('lottobet_filter_state_v2');
+        if (raw) return migrateFilterState(JSON.parse(raw));
+      } catch {
+        // ignore invalid local JSON
+      }
+    }
+    return DEFAULT_FILTER_STATE_V2;
+  });
   const debouncedCriteria = useDebouncedValue(criteria, 100);
+  const [displayFilter, setDisplayFilter] = useState<AvailableGamesDisplayFilter>(DEFAULT_DISPLAY_FILTER);
+  const [customTemplates, setCustomTemplates] = useState<FilterTemplate[]>([]);
+  const [templateStatusMsg, setTemplateStatusMsg] = useState<string | null>(null);
+
   const [selectedPicks, setSelectedPicks] = useState<SelectedPick[]>([]);
+  const [estimatesByGameId, setEstimatesByGameId] = useState<Record<string, LegModelEstimate>>({});
+  const [selectedStrategy, setSelectedStrategy] = useState<StrategyId>('autonomous');
+  const [targetOddsInput, setTargetOddsInput] = useState<string>('');
+  const [lastStrategyResult, setLastStrategyResult] = useState<StrategyRunResult | null>(null);
   const [stake, setStake] = useState<number>(50);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'algo' | 'picked'>('all');
@@ -83,29 +145,67 @@ export default function HomePage() {
   const [savedSlipsCount, setSavedSlipsCount] = useState<number>(0);
   const [lastBookingCode] = useState<string | undefined>();
 
-  // BYOK (Bring Your Own Key) & Onboarding state
+  // Encrypted AI Key Vault, Research Notes & Guardrails state
   const [byok, setByok] = useState<ByokKeys>(getByokKeys());
+  const [vaultTick, setVaultTick] = useState(0);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isOnboardingModalOpen, setIsOnboardingModalOpen] = useState(false);
+  const [researchNotes, setResearchNotes] = useState<ResearchNote[]>([]);
+  const [useResearchNotes, setUseResearchNotes] = useState(true);
+  const [guardrails, setGuardrails] = useState<PickGuardrails>(DEFAULT_GUARDRAILS);
+  const [isResearchModalOpen, setIsResearchModalOpen] = useState(false);
+  const [researchModalTab, setResearchModalTab] = useState<'notes' | 'guardrails'>('notes');
+  const [notePrefill, setNotePrefill] = useState<NotePrefill | null>(null);
+  const [researchFallbackMsg, setResearchFallbackMsg] = useState<string | null>(null);
   const [keyGuard, setKeyGuard] = useState<{
     isOpen: boolean;
     featureName: string;
     description?: string;
   }>({ isOpen: false, featureName: '' });
 
-  const hasAiKey = hasActiveAiKey(byok);
+  // Active AI capability reflects strictly whether the browser Encrypted Vault is unlocked in memory
+  const hasAiKey = vaultTick >= 0 && isVaultUnlocked();
 
-  // Initialize user session and saved slips count, plus BYOK onboarding check
+  // Persist FilterStateV2 cleanly whenever saved filter criteria change
   useEffect(() => {
-    const u = getCurrentUser();
-    setUser(u);
-    if (u) {
-      setSavedSlipsCount(listSavedSlips(u.username).length);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          'lottobet_filter_state_v2',
+          JSON.stringify({ ...criteria, filterVersion: 2 })
+        );
+      } catch {
+        // ignore quota errors
+      }
     }
+  }, [criteria]);
+
+  // Initialize user session (server cookie + local slips) and onboarding prompt
+  useEffect(() => {
+    const localU = getCurrentUser();
+    if (localU) {
+      setUser(localU);
+      setSavedSlipsCount(listSavedSlips(localU.username).length);
+    }
+
+    fetch('/api/auth/session')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.authenticated && data.user) {
+          const u: UserProfile = {
+            username: data.user.username,
+            passwordHash: '',
+            createdAt: new Date().toISOString(),
+          };
+          setUser(u);
+          setSavedSlipsCount(listSavedSlips(u.username).length);
+        }
+      })
+      .catch(() => null);
 
     const currentKeys = getByokKeys();
     setByok(currentKeys);
-    if (!hasActiveAiKey(currentKeys) && !currentKeys.hasSkippedOnboarding) {
+    if (!isVaultUnlocked() && !currentKeys.hasSkippedOnboarding) {
       setIsOnboardingModalOpen(true);
     }
 
@@ -114,10 +214,81 @@ export default function HomePage() {
       if (custom.detail) {
         setByok(custom.detail);
       }
+      setVaultTick((t) => t + 1);
     };
     window.addEventListener(BYOK_CHANGED_EVENT, handleByokChange);
     return () => window.removeEventListener(BYOK_CHANGED_EVENT, handleByokChange);
   }, []);
+
+  // Load research notes, guardrails, and custom templates whenever signed-in user changes
+  useEffect(() => {
+    if (!user) {
+      setResearchNotes([]);
+      setGuardrails(DEFAULT_GUARDRAILS);
+      setCustomTemplates([]);
+      return;
+    }
+
+    const localCustom = readLocalTemplates(user.username);
+    if (localCustom.length > 0) {
+      setCustomTemplates(localCustom);
+    }
+
+    fetch('/api/templates')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.ok && Array.isArray(data.templates)) {
+          const serverTpls = sanitizeStoredTemplates(data.templates);
+          const merged = mergeServerAndLocalTemplates(serverTpls, readLocalTemplates(user.username));
+          setCustomTemplates(merged);
+          writeLocalTemplates(user.username, merged);
+        }
+      })
+      .catch(() => null);
+
+    fetch('/api/research')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success && Array.isArray(data.notes)) {
+          setResearchNotes(data.notes);
+        }
+      })
+      .catch(() => null);
+    fetch('/api/guardrails')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success && data.guardrails) {
+          setGuardrails(data.guardrails);
+        }
+      })
+      .catch(() => null);
+  }, [user]);
+
+  // Refresh leg market-vs-model estimates in component state only (never localStorage)
+  useEffect(() => {
+    if (selectedPicks.length === 0) {
+      setEstimatesByGameId({});
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/model/estimates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ legs: selectedPicks }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.success && data.estimates) {
+          setEstimatesByGameId(data.estimates);
+        }
+      })
+      .catch(() => {
+        // Keep existing state or let drawer render explicit Not fetched fallback
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPicks]);
 
   const commitPicks = (next: SelectedPick[] | ((prev: SelectedPick[]) => SelectedPick[])) => {
     setSelectedPicks(next);
@@ -134,6 +305,7 @@ export default function HomePage() {
         throw new Error(data.error || 'Failed to ingest match odds');
       }
       setGames(data.games || []);
+      setLeaguesBySport(data.leaguesBySport || groupLeaguesBySport(data.games || []));
       setLastUpdated(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error fetching match odds';
@@ -147,17 +319,34 @@ export default function HomePage() {
     loadOdds();
   }, []);
 
-  // Compute evaluations and filtering for the active criteria
+  const allTemplates = useMemo(
+    () => [...DEFAULT_TEMPLATES, ...customTemplates],
+    [customTemplates]
+  );
+
+  // Saved filter evaluations (used by AI pools & Slip builder)
   const evaluations = useMemo(() => {
     return evaluateAndFilterGames(games, debouncedCriteria);
   }, [games, debouncedCriteria]);
 
-  // Compute live counts for each company filter
-  const companyCounts = useMemo(() => {
-    const all = evaluateAndFilterGames(games, { ...debouncedCriteria, selectedCompany: 'ALL' }).length;
-    const sportybet = evaluateAndFilterGames(games, { ...debouncedCriteria, selectedCompany: 'sportybet:ke' }).length;
-    return { all, sportybet };
-  }, [games, debouncedCriteria]);
+  // Display-filtered evaluations (P5: Sport / Filter / Odds range — never mutates saved filters)
+  const displayedEvaluations = useMemo(() => {
+    return applyDisplayFilters(games, debouncedCriteria, displayFilter, allTemplates);
+  }, [games, debouncedCriteria, displayFilter, allTemplates]);
+
+  const activeCardOptions = useMemo(
+    () => listActiveCardOptions(debouncedCriteria),
+    [debouncedCriteria]
+  );
+
+  const sportCounts = useMemo<Record<Sport, number>>(() => {
+    const counts: Record<Sport, number> = { football: 0, tennis: 0, basketball: 0 };
+    for (const g of games) {
+      const s: Sport = g.sport === 'tennis' || g.sport === 'basketball' ? g.sport : 'football';
+      counts[s]++;
+    }
+    return counts;
+  }, [games]);
 
   // Extract unique available leagues for dropdown filter
   const availableLeagues = useMemo(() => {
@@ -214,7 +403,7 @@ export default function HomePage() {
         isOpen: true,
         featureName: 'AI Picks',
         description:
-          'AI Picks use machine-learning educated analysis to evaluate H2H historical records, team form edge, and bookmaker pricing deviations. Please configure your private API key in Settings to unlock AI Picks.',
+          'AI Picks use analysis to evaluate H2H historical records, team form gaps, and bookmaker pricing deviations. Unlock your encrypted API key in Settings to use AI Picks.',
       });
       return;
     }
@@ -259,11 +448,17 @@ export default function HomePage() {
       setAlgoPicks(fresh);
     } else {
       if (selectedPicks.length === 0) return;
+      const locked = selectedPicks.filter((p) => p.locked);
+      const needed = Math.max(0, selectedPicks.length - locked.length);
+      const lockedIds = new Set(locked.map((p) => p.gameId));
+      const pool = evaluations.filter((e) => !lockedIds.has(e.game.id));
       const fresh =
-        effectiveMode === 'ai'
-          ? pickSmartSelections(evaluations, selectedPicks.length)
-          : pickRandomSelections(evaluations, selectedPicks.length);
-      commitPicks(fresh);
+        needed === 0
+          ? []
+          : effectiveMode === 'ai'
+            ? pickSmartSelections(pool, needed)
+            : pickRandomSelections(pool, needed);
+      commitPicks([...locked, ...fresh]);
     }
   };
 
@@ -288,7 +483,175 @@ export default function HomePage() {
 
   /** Reset filter criteria to defaults without clearing the betslip */
   const handleResetFiltersKeepSlip = () => {
-    setCriteria({ ...DEFAULT_FILTER_CRITERIA });
+    setCriteria(createDefaultFilterStateV2());
+  };
+
+  /** P7/P8/P10: Build picks using chosen strategy, guardrails, and optional browser-validated research notes */
+  const handleBuildStrategySlip = async (addToSlip: boolean) => {
+    setResearchFallbackMsg(null);
+    const parsed = parseOddsInstruction(targetOddsInput, criteria.pickCount || 5);
+    const exclude = addToSlip ? new Set(selectedPicks.map((p) => p.gameId)) : new Set<string>();
+
+    const signalsByGameId: Record<string, ValidatedResearchSignal[]> = {};
+    const signalSummariesByGameId: Record<string, ValidatedSignalSummary> = {};
+
+    if (useResearchNotes && researchNotes.length > 0 && user) {
+      const unlockedProviders = getVaultUnlockedProviders();
+      if (unlockedProviders.length === 0) {
+        setResearchFallbackMsg('Notes could not be used (AI key vault is locked); picks use market data.');
+      } else {
+        const provider = unlockedProviders[0];
+        let runChars = 0;
+        const matchedGames = evaluations
+          .filter((ev) => !exclude.has(ev.game.id))
+          .slice(0, 10);
+        for (const ev of matchedGames) {
+          if (runChars >= MAX_RUN_NOTES_CHARS) break;
+          const gameNotes = selectNotesForGame(ev.game, researchNotes, {
+            freshnessDays: guardrails.notesFreshnessDays,
+            linkedOnly: guardrails.linkedNotesOnly,
+            maxCharsPerGame: MAX_GAME_NOTES_CHARS,
+          });
+          if (gameNotes.length === 0) continue;
+          runChars += gameNotes.reduce((s, n) => s + n.body.length, 0);
+          try {
+            const job = await runPreparedBrowserAiJob({
+              kind: 'extract_signals',
+              provider,
+              prepareBody: {
+                matchIdentity: {
+                  gameId: ev.game.id,
+                  homeTeam: ev.game.homeTeam,
+                  awayTeam: ev.game.awayTeam,
+                  sport: ev.game.sport || 'football',
+                  league: ev.game.league,
+                  candidateMarkets: ev.eligiblePicks.map((p) => p.marketName),
+                },
+                notesPayload: gameNotes.map((n) => ({
+                  noteId: n.id,
+                  title: n.title,
+                  sport: n.sport,
+                  tags: n.tags,
+                  body: n.body,
+                })),
+              },
+            });
+            if (job.ok && job.data.summary) {
+              const summary = job.data.summary as ValidatedSignalSummary;
+              signalSummariesByGameId[ev.game.id] = summary;
+              signalsByGameId[ev.game.id] = summary.signals.map((s) => ({
+                ...s,
+                noteTitle: gameNotes.find((n) => n.id === s.noteId)?.title || 'Note',
+              }));
+            } else if (!job.ok) {
+              setResearchFallbackMsg('Notes could not be used; picks use market data.');
+            }
+          } catch {
+            setResearchFallbackMsg('Notes could not be used; picks use market data.');
+          }
+        }
+      }
+    }
+
+    const res = runPickStrategy({
+      strategy: selectedStrategy,
+      evaluations,
+      count: criteria.pickCount || 5,
+      oddsInstruction: parsed,
+      estimatesByGameId,
+      signalsByGameId,
+      signalSummariesByGameId,
+      guardrails,
+      excludeGameIds: exclude,
+    });
+    setLastStrategyResult(res);
+    if (res.picks.length > 0) {
+      const logEntries = buildPickLogEntries({
+        result: res,
+        estimatesByGameId,
+        signalsByGameId,
+      });
+      if (logEntries.length > 0) {
+        fetch('/api/pick-log', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ entries: logEntries }),
+        }).catch(() => null);
+      }
+      if (addToSlip) {
+        commitPicks((prev) => mergePicksIntoSlip(prev, res.picks));
+      } else {
+        setAlgoPicks(res.picks);
+        setActiveTab('algo');
+      }
+    }
+  };
+
+  const handleApplyTemplate = (tplId: string) => {
+    const tpl = allTemplates.find((t) => t.id === tplId);
+    if (!tpl) return;
+    setCriteria({
+      ...migrateFilterState(tpl.filter),
+      pickCount: criteria.pickCount,
+      timeframeHours: criteria.timeframeHours,
+      searchQuery: criteria.searchQuery,
+      selectedLeague: criteria.selectedLeague,
+    });
+    setTemplateStatusMsg(`Applied "${tpl.name}"`);
+    setTimeout(() => setTemplateStatusMsg(null), 2500);
+  };
+
+  const handleSaveTemplate = async (name: string) => {
+    const outcome = await saveTemplateFlow({
+      user,
+      name,
+      filter: criteria,
+      existingLocal: customTemplates,
+    });
+    if (outcome.templates) {
+      setCustomTemplates(outcome.templates);
+    }
+    setTemplateStatusMsg(outcome.message);
+    return { ok: outcome.ok, message: outcome.message };
+  };
+
+  const handleDeleteTemplate = async (tplId: string) => {
+    const target = customTemplates.find((t) => t.id === tplId);
+    if (!target) return { ok: false, message: 'Template not found' };
+    if (target.isDefault) return { ok: false, message: 'Built-in default templates cannot be deleted.' };
+
+    if (!user) {
+      setTemplateStatusMsg('Sign in to delete templates');
+      return { ok: false, message: 'Sign in to delete templates' };
+    }
+
+    if (target.localOnly) {
+      const next = customTemplates.filter((t) => t.id !== tplId);
+      setCustomTemplates(next);
+      writeLocalTemplates(user.username, next);
+      setTemplateStatusMsg('Deleted local template');
+      return { ok: true, message: 'Deleted local template' };
+    }
+
+    try {
+      const res = await fetch(`/api/templates?id=${encodeURIComponent(tplId)}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        const msg = data.error || 'Failed to delete template';
+        setTemplateStatusMsg(msg);
+        return { ok: false, message: msg };
+      }
+      const serverTpls = sanitizeStoredTemplates(data.templates || []);
+      const merged = mergeServerAndLocalTemplates(serverTpls, customTemplates.filter((t) => t.id !== tplId));
+      setCustomTemplates(merged);
+      writeLocalTemplates(user.username, merged);
+      setTemplateStatusMsg('Deleted template');
+      return { ok: true, message: 'Deleted template' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete template';
+      setTemplateStatusMsg(msg);
+      return { ok: false, message: msg };
+    }
   };
 
   /** Solo button on any filter box snaps selecting area to only that filter */
@@ -326,6 +689,363 @@ export default function HomePage() {
     commitPicks([]);
   };
 
+  const agentHooks: AgentExecutionHooks = {
+    isAuthenticated: Boolean(user),
+    activeSlip: selectedPicks,
+    availableGames: games,
+    setFilters: (patch) => {
+      setCriteria((prev) => migrateFilterState({ ...prev, ...patch }));
+    },
+    toggleSport: (sport, enabled) => {
+      setCriteria((prev) => ({
+        ...prev,
+        filterVersion: 2,
+        sports: {
+          ...prev.sports,
+          [sport]: {
+            ...prev.sports[sport],
+            enabled: enabled !== undefined ? enabled : !prev.sports[sport].enabled,
+          },
+        },
+      }));
+    },
+    resetFilters: () => {
+      setCriteria(createDefaultFilterStateV2());
+    },
+    applyTemplate: ({ id, name }) => {
+      const found = allTemplates.find(
+        (t) => (id && t.id === id) || (name && t.name.trim().toLowerCase() === name.trim().toLowerCase())
+      );
+      if (!found) return { ok: false, message: `Template "${name || id}" not found` };
+      handleApplyTemplate(found.id);
+      return { ok: true, message: `Applied template '${found.name}'` };
+    },
+    saveTemplate: (name) => handleSaveTemplate(name),
+    updateTemplate: async ({ id, name }) => {
+      const existing = customTemplates.find(
+        (t) => (id && t.id === id) || t.name.trim().toLowerCase() === name.trim().toLowerCase()
+      );
+      return saveTemplateFlow({
+        user,
+        name,
+        filter: criteria,
+        existingId: existing?.id,
+        existingLocal: customTemplates,
+      }).then((outcome) => {
+        if (outcome.templates) setCustomTemplates(outcome.templates);
+        setTemplateStatusMsg(outcome.message);
+        return outcome;
+      });
+    },
+    deleteTemplate: async ({ id, name }) => {
+      const target = allTemplates.find(
+        (t) => (id && t.id === id) || (name && t.name.trim().toLowerCase() === name.trim().toLowerCase())
+      );
+      if (!target) return { ok: false, message: `Template "${name || id}" not found` };
+      return handleDeleteTemplate(target.id);
+    },
+    setStrategy: (strategy) => {
+      setSelectedStrategy(strategy);
+    },
+    setGuardrails: async (patch) => {
+      if (!user) return { ok: false, message: 'Sign in to save guardrails' };
+      const next = normalizeGuardrails({ ...guardrails, ...patch });
+      try {
+        const res = await fetch('/api/guardrails', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ guardrails: next }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          return { ok: false, message: data.error || 'Failed to update guardrails' };
+        }
+        setGuardrails(data.guardrails || next);
+        return { ok: true, message: 'Updated guardrails' };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Failed to update guardrails' };
+      }
+    },
+    addPicks: ({ picks, count, targetInstruction }) => {
+      const prevSlip = [...selectedPicks];
+      if (Array.isArray(picks) && picks.length > 0) {
+        const resolved: SelectedPick[] = [];
+        for (const p of picks) {
+          if (!p || typeof p !== 'object') continue;
+          const obj = p as { gameId?: string; pick?: string; marketName?: string };
+          const ev = evaluations.find((e) => e.game.id === obj.gameId);
+          const match =
+            ev?.eligiblePicks.find(
+              (ep) =>
+                (!obj.pick || ep.pick === obj.pick) &&
+                (!obj.marketName || ep.marketName === obj.marketName)
+            ) || ev?.eligiblePicks[0];
+          if (match) resolved.push(match);
+        }
+        if (resolved.length > 0) {
+          commitPicks((prev) => mergePicksIntoSlip(prev, resolved));
+          return {
+            ok: true,
+            message: `Added ${resolved.length} picks to slip`,
+            undo: () => commitPicks(prevSlip),
+          };
+        }
+      }
+      const parsed = targetInstruction
+        ? parseOddsInstruction(targetInstruction, count || criteria.pickCount || 5)
+        : undefined;
+      const res = runPickStrategy({
+        strategy: selectedStrategy,
+        evaluations,
+        count: count || criteria.pickCount || 5,
+        oddsInstruction: parsed,
+        estimatesByGameId,
+        guardrails,
+        excludeGameIds: new Set(prevSlip.map((p) => p.gameId)),
+      });
+      if (res.picks.length === 0) {
+        return { ok: false, message: 'No eligible picks matched filters & guardrails' };
+      }
+      commitPicks((prev) => mergePicksIntoSlip(prev, res.picks));
+      return {
+        ok: true,
+        message: `Added ${res.picks.length} picks (${res.totalOdds}x)`,
+        undo: () => commitPicks(prevSlip),
+      };
+    },
+    removeLeg: ({ gameId, teamName }) => {
+      const prevSlip = [...selectedPicks];
+      const norm = teamName?.trim().toLowerCase();
+      const target = selectedPicks.find(
+        (p) =>
+          (gameId && p.gameId === gameId) ||
+          (norm &&
+            (p.homeTeam.toLowerCase().includes(norm) || p.awayTeam.toLowerCase().includes(norm)))
+      );
+      if (!target) return { ok: false, message: 'Leg not found on slip' };
+      commitPicks((prev) => prev.filter((p) => p.gameId !== target.gameId));
+      return {
+        ok: true,
+        message: `Removed ${target.homeTeam} vs ${target.awayTeam}`,
+        undo: () => commitPicks(prevSlip),
+      };
+    },
+    clearSlip: () => {
+      const prevSlip = [...selectedPicks];
+      commitPicks([]);
+      return {
+        ok: true,
+        message: `Cleared ${prevSlip.length} legs from slip`,
+        undo: () => commitPicks(prevSlip),
+      };
+    },
+    greyLeg: (gameId, greyed) => {
+      const prevSlip = [...selectedPicks];
+      if (!selectedPicks.some((p) => p.gameId === gameId)) {
+        return { ok: false, message: 'Leg not found on slip' };
+      }
+      commitPicks((prev) => prev.map((p) => (p.gameId === gameId ? { ...p, greyed } : p)));
+      return {
+        ok: true,
+        message: `${greyed ? 'Muted' : 'Unmuted'} leg`,
+        undo: () => commitPicks(prevSlip),
+      };
+    },
+    lockLeg: (gameId, locked) => {
+      const prevSlip = [...selectedPicks];
+      if (!selectedPicks.some((p) => p.gameId === gameId)) {
+        return { ok: false, message: 'Leg not found on slip' };
+      }
+      commitPicks((prev) => prev.map((p) => (p.gameId === gameId ? { ...p, locked } : p)));
+      return {
+        ok: true,
+        message: `${locked ? 'Locked' : 'Unlocked'} leg`,
+        undo: () => commitPicks(prevSlip),
+      };
+    },
+    swapLeg: ({ oldGameId, newGameId, pick, marketName }) => {
+      const prevSlip = [...selectedPicks];
+      const ev = evaluations.find((e) => e.game.id === newGameId);
+      const nextPick =
+        ev?.eligiblePicks.find(
+          (ep) => (!pick || ep.pick === pick) && (!marketName || ep.marketName === marketName)
+        ) || ev?.eligiblePicks[0];
+      if (!nextPick) return { ok: false, message: 'Replacement fixture pick not found' };
+      commitPicks((prev) => {
+        const filtered = oldGameId ? prev.filter((p) => p.gameId !== oldGameId) : prev.slice(1);
+        return mergePicksIntoSlip(filtered, [nextPick]);
+      });
+      return {
+        ok: true,
+        message: `Swapped to ${nextPick.homeTeam} vs ${nextPick.awayTeam} (${nextPick.pick})`,
+        undo: () => commitPicks(prevSlip),
+      };
+    },
+    saveSlip: (name) => {
+      if (!user) return { ok: false, message: 'Sign in to save slips' };
+      if (selectedPicks.length === 0) return { ok: false, message: 'Betslip is empty' };
+      const saved = saveBetslip(name, selectedPicks, { stake });
+      if (!saved) return { ok: false, message: 'Failed to save betslip' };
+      setSavedSlipsCount(listSavedSlips(user.username).length);
+      return { ok: true, message: `Saved slip '${saved.name}'` };
+    },
+    renameSlip: ({ id, oldName, newName }) => {
+      if (!user) return { ok: false, message: 'Sign in to rename slips' };
+      const list = listSavedSlips(user.username);
+      const target = list.find(
+        (s) => (id && s.id === id) || (oldName && s.name.trim().toLowerCase() === oldName.trim().toLowerCase())
+      );
+      if (!target) return { ok: false, message: 'Saved slip not found' };
+      updateSavedSlip(target.id, { name: newName });
+      setSavedSlipsCount(listSavedSlips(user.username).length);
+      return { ok: true, message: `Renamed slip to '${newName}'` };
+    },
+    deleteSlip: ({ id, name }) => {
+      if (!user) return { ok: false, message: 'Sign in to delete slips' };
+      const list = listSavedSlips(user.username);
+      const target = list.find(
+        (s) => (id && s.id === id) || (name && s.name.trim().toLowerCase() === name.trim().toLowerCase())
+      );
+      if (!target) return { ok: false, message: 'Saved slip not found' };
+      deleteSavedSlip(target.id);
+      setSavedSlipsCount(listSavedSlips(user.username).length);
+      return { ok: true, message: `Deleted slip '${target.name}'` };
+    },
+    generateBookCode: async () => {
+      if (selectedPicks.length === 0) return { ok: false, message: 'Betslip is empty' };
+      try {
+        const res = await fetch('/api/generate-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            selections: selectedPicks,
+            bookie: 'sportybet:ke',
+            stake,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          return { ok: false, message: data.error || 'Could not generate booking code' };
+        }
+        return { ok: true, message: `SportyBet booking code: ${data.bookingCode}` };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Booking code failed' };
+      }
+    },
+    shareSlip: async () => {
+      if (selectedPicks.length === 0) return { ok: false, message: 'Betslip is empty' };
+      const lines = selectedPicks.map(
+        (p, idx) => `${idx + 1}. ${p.homeTeam} vs ${p.awayTeam} — ${p.marketName}: ${p.pick} @ ${p.odd.toFixed(2)}`
+      );
+      const ok = await copyTextToClipboard(`${lines.join('\n')}\nTotal Odds: ${totalOdds}x`);
+      return ok
+        ? { ok: true, message: 'Copied slip summary to clipboard' }
+        : { ok: false, message: 'Clipboard copy unavailable' };
+    },
+    navigate: (path) => {
+      if (typeof window !== 'undefined' && path === '/') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    openModal: (modal) => {
+      if (modal === 'settings') setIsSettingsModalOpen(true);
+      else if (modal === 'betslip') setIsExportModalOpen(true);
+      else if (modal === 'account') setIsAuthModalOpen(true);
+      else if (modal === 'saved_slips') setIsSavedSlipsModalOpen(true);
+      else if (modal === 'results') setIsResultsModalOpen(true);
+      else if (modal === 'research') {
+        setResearchModalTab('notes');
+        setIsResearchModalOpen(true);
+      } else if (modal === 'guardrails') {
+        setResearchModalTab('guardrails');
+        setIsResearchModalOpen(true);
+      }
+    },
+    scrollTo: (target) => {
+      if (typeof document === 'undefined') return;
+      if (target === 'top') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      document.getElementById(`section-${target}`)?.scrollIntoView({ behavior: 'smooth' });
+    },
+    changeSetting: (key, value) => {
+      if (key === 'stake' && typeof value === 'number') {
+        const prevStake = stake;
+        setStake(value);
+        return { ok: true, message: `Updated stake to ${value}`, undo: () => setStake(prevStake) };
+      }
+      if (key === 'useResearchNotes' && typeof value === 'boolean') {
+        const prev = useResearchNotes;
+        setUseResearchNotes(value);
+        return {
+          ok: true,
+          message: `Turned research notes ${value ? 'on' : 'off'}`,
+          undo: () => setUseResearchNotes(prev),
+        };
+      }
+      const prevCriteria = criteria;
+      setCriteria((prev) => ({ ...prev, [key]: value }));
+      return {
+        ok: true,
+        message: `Updated ${key}`,
+        undo: () => setCriteria(prevCriteria),
+      };
+    },
+    addResearchNote: async (note) => {
+      if (!user) return { ok: false, message: 'Sign in to add research notes' };
+      try {
+        const res = await fetch('/api/research', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(note),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          return { ok: false, message: data.error || 'Failed to add research note' };
+        }
+        if (data.note) setResearchNotes((prev) => [data.note, ...prev]);
+        return { ok: true, message: `Saved research note '${note.title}'` };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Failed to add note' };
+      }
+    },
+    updateResearchNote: async (args) => {
+      if (!user) return { ok: false, message: 'Sign in to update research notes' };
+      try {
+        const res = await fetch('/api/research', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(args),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          return { ok: false, message: data.error || 'Failed to update research note' };
+        }
+        if (data.note) {
+          setResearchNotes((prev) => prev.map((n) => (n.id === data.note.id ? data.note : n)));
+        }
+        return { ok: true, message: `Updated research note` };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Failed to update note' };
+      }
+    },
+    deleteResearchNote: async (id) => {
+      if (!user) return { ok: false, message: 'Sign in to delete research notes' };
+      try {
+        const res = await fetch(`/api/research?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          return { ok: false, message: data.error || 'Failed to delete research note' };
+        }
+        setResearchNotes((prev) => prev.filter((n) => n.id !== id));
+        return { ok: true, message: 'Deleted research note' };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Failed to delete note' };
+      }
+    },
+  };
+
   // Separate Accumulator Odds for Staging Area and In-Slip
   const totalOdds = useMemo(() => calculateAccumulatorOdds(selectedPicks), [selectedPicks]);
   const stagingOdds = useMemo(() => calculateAccumulatorOdds(algoPicks), [algoPicks]);
@@ -358,7 +1078,7 @@ export default function HomePage() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
-                Multi-Bookie Odds Filtering & Betslip Generator
+                SportyBet Odds Filtering &amp; Betslip Generator
               </p>
             </div>
           </div>
@@ -443,6 +1163,9 @@ export default function HomePage() {
                   </div>
                   <button
                     onClick={() => {
+                      fetch('/api/auth/signout', { method: 'POST' }).catch(() => null);
+                      lockVault();
+                      setVaultTick((t) => t + 1);
                       signOutUser();
                       setUser(null);
                       setSavedSlipsCount(0);
@@ -537,13 +1260,19 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* Filter Configuration Bar with Company Selector, Solo, Reset, & Typable Pick */}
+        {/* Filter Configuration Bar with Per-Sport Panels & Sub-Selection Bounds */}
         <FilterBar
           criteria={criteria}
           onChange={setCriteria}
           availableLeagues={availableLeagues}
+          leaguesBySport={leaguesBySport}
           totalEligibleMatches={remainingEvaluations.length}
-          companyCounts={companyCounts}
+          sportCounts={sportCounts}
+          templates={allTemplates}
+          onApplyTemplate={handleApplyTemplate}
+          onSaveTemplate={handleSaveTemplate}
+          onDeleteTemplate={handleDeleteTemplate}
+          templateStatusMsg={templateStatusMsg}
           onNextAdd={handlePickPicks}
           onShuffle={handleShuffle}
           onAddAiPicks={handleAddAiPicks}
@@ -556,10 +1285,251 @@ export default function HomePage() {
               isOpen: true,
               featureName: feature,
               description:
-                'This feature requires an active AI provider API key. Configure your private key in BYOK Settings to unlock all capabilities.',
+                'This feature requires an active AI provider API key. Configure your private key in Settings to unlock all capabilities.',
             })
           }
         />
+
+        {/* P7/P8: Pick Strategy Selector & Targeted Odds Bar */}
+        <div className="mb-4 p-3 rounded-xl bg-[#0d1422] border border-slate-800 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                Pick Strategy:
+              </span>
+              <div className="inline-flex rounded-lg bg-[#0b111e] border border-slate-700 p-0.5">
+                {STRATEGIES_META.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setSelectedStrategy(st.id)}
+                    title={st.description}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      selectedStrategy === st.id
+                        ? 'bg-emerald-500 text-slate-950 font-bold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={targetOddsInput}
+                onChange={(e) => setTargetOddsInput(e.target.value)}
+                placeholder='Optional target: e.g. "20 odds", "a 2.0 game", "1.4 to 1.6"'
+                aria-label="Target odds instruction"
+                className="w-64 sm:w-72 bg-[#0b111e] border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                type="button"
+                onClick={() => handleBuildStrategySlip(false)}
+                disabled={evaluations.length === 0}
+                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold disabled:opacity-40"
+              >
+                Preview Strategy
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBuildStrategySlip(true)}
+                disabled={evaluations.length === 0}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold disabled:opacity-40"
+              >
+                Add Strategy Picks
+              </button>
+            </div>
+          </div>
+
+          {/* P10: Research Notes switch & Guardrails access */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70 text-[11px]">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={useResearchNotes}
+                  onChange={(e) => setUseResearchNotes(e.target.checked)}
+                />
+                <span className="font-semibold">Use research notes ({researchNotes.length})</span>
+              </label>
+              <span className="text-slate-400">
+                Notes are sent to the AI provider you configured when this is on
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotePrefill(null);
+                  setResearchModalTab('notes');
+                  setIsResearchModalOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-semibold"
+              >
+                Research ({researchNotes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNotePrefill(null);
+                  setResearchModalTab('guardrails');
+                  setIsResearchModalOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 font-semibold"
+              >
+                Guardrails
+              </button>
+            </div>
+          </div>
+
+          {researchFallbackMsg && (
+            <p className="text-[11px] text-amber-300">{researchFallbackMsg}</p>
+          )}
+
+          {lastStrategyResult && (
+            <div className="p-2.5 rounded-lg bg-[#090d16] border border-slate-800 text-[11px] text-slate-300 space-y-1">
+              <div className="flex flex-wrap items-center gap-3 font-mono">
+                <span>
+                  Strategy: <strong className="text-emerald-300">{lastStrategyResult.strategy}</strong>
+                </span>
+                <span>
+                  Legs: <strong className="text-white">{lastStrategyResult.picks.length}</strong>
+                </span>
+                <span>
+                  Total Odds: <strong className="text-amber-300">{lastStrategyResult.totalOdds}x</strong>
+                </span>
+                {lastStrategyResult.anchorGameIds && (
+                  <span>
+                    Anchors: <strong>{lastStrategyResult.anchorGameIds.length}</strong> · Fillers:{' '}
+                    <strong>{lastStrategyResult.fillerGameIds?.length || 0}</strong>
+                  </span>
+                )}
+                {lastStrategyResult.combinedImpliedProb != null && (
+                  <span>
+                    Combined implied:{' '}
+                    <strong>{(lastStrategyResult.combinedImpliedProb * 100).toFixed(1)}%</strong>
+                  </span>
+                )}
+                {(lastStrategyResult.droppedByGuardrails || 0) > 0 && (
+                  <span className="text-amber-300 font-sans font-semibold">
+                    {lastStrategyResult.droppedByGuardrails} picks removed by guardrails
+                  </span>
+                )}
+              </div>
+              {lastStrategyResult.bonusNotice && (
+                <p className="text-amber-300/90 text-[10px]">{lastStrategyResult.bonusNotice}</p>
+              )}
+              {lastStrategyResult.targetMessage && (
+                <p className="text-amber-200 text-[10px] font-medium">{lastStrategyResult.targetMessage}</p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* P5: Available Games Display-Only Controls (Sport, Filter, Odds Range) */}
+        <div className="mb-4 p-3 rounded-xl bg-[#0d1422] border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <label className="flex items-center gap-1.5 text-slate-300">
+              <span className="text-[11px] font-semibold text-slate-400">Sport:</span>
+              <select
+                aria-label="Available Games Sport Filter"
+                value={displayFilter.sport}
+                onChange={(e) =>
+                  setDisplayFilter((prev) => ({ ...prev, sport: e.target.value as 'ALL' | Sport }))
+                }
+                className="bg-[#0b111e] border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+              >
+                <option value="ALL">All</option>
+                <option value="football">Football</option>
+                <option value="tennis">Tennis</option>
+                <option value="basketball">Basketball</option>
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1.5 text-slate-300">
+              <span className="text-[11px] font-semibold text-slate-400">Filter:</span>
+              <select
+                aria-label="Available Games Market or Template Filter"
+                value={displayFilter.filterKey}
+                onChange={(e) =>
+                  setDisplayFilter((prev) => ({ ...prev, filterKey: e.target.value }))
+                }
+                className="bg-[#0b111e] border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-500 max-w-[230px]"
+              >
+                <option value="ALL">All active filters</option>
+                {activeCardOptions.length > 0 && (
+                  <optgroup label="Active Market Cards">
+                    {activeCardOptions.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {allTemplates.length > 0 && (
+                  <optgroup label="Templates">
+                    {allTemplates.map((t) => (
+                      <option key={t.id} value={`template:${t.id}`}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+
+            <div className="flex items-center gap-1.5 text-slate-300">
+              <span className="text-[11px] font-semibold text-slate-400">Odds range:</span>
+              <input
+                type="number"
+                step="0.05"
+                min="1"
+                placeholder="Min"
+                aria-label="Display Odds Min"
+                value={displayFilter.oddsMin ?? ''}
+                onChange={(e) =>
+                  setDisplayFilter((prev) => ({
+                    ...prev,
+                    oddsMin: e.target.value === '' ? null : Number(e.target.value),
+                  }))
+                }
+                className="w-16 bg-[#0b111e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+              />
+              <span className="text-slate-500">–</span>
+              <input
+                type="number"
+                step="0.05"
+                min="1"
+                placeholder="Max"
+                aria-label="Display Odds Max"
+                value={displayFilter.oddsMax ?? ''}
+                onChange={(e) =>
+                  setDisplayFilter((prev) => ({
+                    ...prev,
+                    oddsMax: e.target.value === '' ? null : Number(e.target.value),
+                  }))
+                }
+                className="w-16 bg-[#0b111e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          {(displayFilter.sport !== 'ALL' ||
+            displayFilter.filterKey !== 'ALL' ||
+            displayFilter.oddsMin !== null ||
+            displayFilter.oddsMax !== null) && (
+            <button
+              type="button"
+              onClick={() => setDisplayFilter(DEFAULT_DISPLAY_FILTER)}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 font-semibold"
+            >
+              Clear display view
+            </button>
+          )}
+        </div>
 
         {/* Fixtures Section Header Tabs */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -573,10 +1543,9 @@ export default function HomePage() {
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>All Qualifying Fixtures ({evaluations.length})</span>
+              <span>Available Games ({displayedEvaluations.length})</span>
             </button>
 
-            {/* Renamed tab from "Algo Pick N" to "Pick" with its own Staging Odds */}
             <button
               onClick={() => setActiveTab('algo')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
@@ -604,13 +1573,11 @@ export default function HomePage() {
 
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <span>
-              {criteria.selectedCompany === 'ALL'
-                ? 'Showing fixtures for all companies'
-                : `Showing fixtures available on ${BOOKIE_CONFIGS[criteria.selectedCompany].name}`}
+              Showing SportyBet fixtures
             </span>
             <button
               onClick={handleUseBookableOnly}
-              title="Only fixtures with complete SportyBet market IDs, then shuffle — use this to test real booking codes"
+              title="Only fixtures with complete SportyBet market IDs"
               className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 border ${
                 criteria.requireFullMarketData
                   ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
@@ -696,36 +1663,36 @@ export default function HomePage() {
         )}
 
         {/* Empty State */}
-        {!loading && !error && evaluations.length === 0 && (
+        {!loading && !error && displayedEvaluations.length === 0 && (
           <div className="bg-[#111927] border border-slate-800 rounded-2xl p-10 text-center space-y-3 my-6">
             <ShieldCheck className="w-10 h-10 text-slate-600 mx-auto" />
             <h3 className="text-base font-bold text-white">
-              No Matches Found For {criteria.selectedCompany === 'ALL' ? 'Selected Criteria' : BOOKIE_CONFIGS[criteria.selectedCompany].name}
+              No Matches Found For Selected View
             </h3>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              Try switching bookmakers, widening the odds bounds (e.g., increase Double Chance max to 1.25), or choosing a longer kickoff timeframe.
+              Nothing matches the current sport, filter, or odds range controls.
             </p>
             <div className="flex justify-center gap-2 pt-2">
               <button
-                onClick={() => setCriteria((prev) => ({ ...prev, selectedCompany: 'ALL' }))}
+                onClick={() => setDisplayFilter(DEFAULT_DISPLAY_FILTER)}
                 className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white font-semibold rounded-xl text-xs border border-slate-700"
               >
-                View All Bookmakers
+                Reset Display View
               </button>
               <button
-                onClick={() => setCriteria(DEFAULT_FILTER_CRITERIA)}
+                onClick={() => setCriteria(createDefaultFilterStateV2())}
                 className="px-4 py-2 bg-emerald-500 text-slate-950 font-bold rounded-xl text-xs"
               >
-                Reset Filters
+                Reset Saved Filters
               </button>
             </div>
           </div>
         )}
 
         {/* Fixtures List / Grid */}
-        {!loading && !error && evaluations.length > 0 && (
+        {!loading && !error && displayedEvaluations.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {evaluations
+            {displayedEvaluations
               .filter((ev) => {
                 if (activeTab === 'picked') {
                   return selectedPicksMap.has(ev.game.id);
@@ -749,6 +1716,16 @@ export default function HomePage() {
                     onTogglePick={handleTogglePick}
                     onSelectSpecificPick={handleSelectSpecificPick}
                     onOpenStats={setStatsGame}
+                    onAddNoteForMatch={(g) => {
+                      setNotePrefill({
+                        sport: g.sport || 'football',
+                        title: `${g.homeTeam} vs ${g.awayTeam}`,
+                        tags: [g.homeTeam, g.awayTeam, g.league].filter(Boolean),
+                        eventId: g.eventId || g.id,
+                      });
+                      setResearchModalTab('notes');
+                      setIsResearchModalOpen(true);
+                    }}
                   />
                 );
               })}
@@ -766,7 +1743,12 @@ export default function HomePage() {
             }}
             onUserChange={setUser}
           />
-          <AiCoachPanel selections={selectedPicks} games={games} user={user} />
+          <AiCoachPanel
+            selections={selectedPicks}
+            games={games}
+            user={user}
+            onOpenSettings={() => setIsSettingsModalOpen(true)}
+          />
         </div>
       </main>
 
@@ -790,6 +1772,7 @@ export default function HomePage() {
         onOpenExportModal={() => setIsExportModalOpen(true)}
         stake={stake}
         onStakeChange={setStake}
+        estimatesByGameId={estimatesByGameId}
         hasAiKey={hasAiKey}
         onRequireKey={(feature) =>
           setKeyGuard({
@@ -858,13 +1841,16 @@ export default function HomePage() {
         />
       )}
 
-      {/* Results Modal (Yesterday's Results + Saved Betslip Results from free credible sources) */}
+      {/* Results Modal (Match Results + Saved Betslip Tracking) */}
       <ResultsModal
         isOpen={isResultsModalOpen}
         onClose={() => setIsResultsModalOpen(false)}
         savedSlips={user ? listSavedSlips(user.username) : []}
         username={user ? user.username : null}
         onOpenAuth={() => setIsAuthModalOpen(true)}
+        onSlipsChanged={() => {
+          if (user) setSavedSlipsCount(listSavedSlips(user.username).length);
+        }}
       />
 
       {/* AI Betting Agent Drawer (Discuss, Build, Save Slips) */}
@@ -886,6 +1872,9 @@ export default function HomePage() {
           if (user) setSavedSlipsCount(listSavedSlips(user.username).length);
         }}
         onOpenSettings={() => setIsSettingsModalOpen(true)}
+        guardrails={guardrails}
+        customTemplates={customTemplates}
+        agentHooks={agentHooks}
       />
 
       {/* Match Stats Modal (H2H, Form, Scoring, Goals, Cashout status) */}
@@ -899,10 +1888,15 @@ export default function HomePage() {
         onOpenSettings={() => setIsSettingsModalOpen(true)}
       />
 
-      {/* BYOK Settings Modal */}
+      {/* Encrypted AI Vault Settings Modal */}
       <SettingsModal
         isOpen={isSettingsModalOpen}
-        onClose={() => setIsSettingsModalOpen(false)}
+        onClose={() => {
+          setIsSettingsModalOpen(false);
+          setVaultTick((t) => t + 1);
+        }}
+        user={user}
+        onVaultStatusChanged={() => setVaultTick((t) => t + 1)}
       />
 
       {/* BYOK Onboarding Modal */}
@@ -919,6 +1913,19 @@ export default function HomePage() {
         onOpenSettings={() => setIsSettingsModalOpen(true)}
         featureName={keyGuard.featureName}
         description={keyGuard.description}
+      />
+
+      {/* Research Notes & 12 Guardrails Modal */}
+      <ResearchNotesModal
+        isOpen={isResearchModalOpen}
+        onClose={() => setIsResearchModalOpen(false)}
+        initialTab={researchModalTab}
+        prefill={notePrefill}
+        user={user}
+        notes={researchNotes}
+        onNotesChanged={setResearchNotes}
+        guardrails={guardrails}
+        onGuardrailsChanged={setGuardrails}
       />
     </div>
   );

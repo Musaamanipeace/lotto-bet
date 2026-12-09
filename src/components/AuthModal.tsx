@@ -8,7 +8,7 @@ import { User, Lock, LogIn, UserPlus, X, Loader2, CheckCircle2, AlertCircle } fr
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (user: UserProfile) => void;
+  onSuccess: (user: UserProfile & { id?: string }) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess }) => {
@@ -38,29 +38,54 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
 
     setLoading(true);
     try {
-      if (mode === 'signin') {
-        const res = await signInUser(cleanUsername, password);
-        if (res.ok) {
-          setSuccessMsg(`Welcome back, @${res.user.username}!`);
+      const endpoint = mode === 'signin' ? '/api/auth/signin' : '/api/auth/register';
+      const serverRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUsername, password }),
+      }).catch(() => null);
+
+      const serverData = serverRes ? await serverRes.json().catch(() => null) : null;
+
+      if (serverRes && serverRes.ok && serverData?.ok && serverData.user) {
+        // Keep local slip store aligned for username without storing server hash
+        const u: UserProfile & { id?: string } = {
+          id: serverData.user.id,
+          username: serverData.user.username,
+          passwordHash: '',
+          createdAt: serverData.user.createdAt || new Date().toISOString(),
+        };
+        setSuccessMsg(
+          mode === 'signin'
+            ? `Signed in as @${u.username}`
+            : `Account created for @${u.username}`
+        );
+        setTimeout(() => {
+          onSuccess(u);
+          onClose();
+        }, 450);
+        return;
+      }
+
+      // If DB is unconfigured (503), surface clear error OR allow explicit local-only fallback for offline slips
+      if (serverRes && serverRes.status === 503) {
+        const localRes =
+          mode === 'signin'
+            ? await signInUser(cleanUsername, password)
+            : await registerUser(cleanUsername, password);
+        if (localRes.ok) {
+          setSuccessMsg(
+            `Signed in locally (@${localRes.user.username}). Note: server database not configured.`
+          );
           setTimeout(() => {
-            onSuccess(res.user);
+            onSuccess(localRes.user);
             onClose();
           }, 600);
-        } else {
-          setError(res.error || 'Failed to sign in.');
-        }
-      } else {
-        const res = await registerUser(cleanUsername, password);
-        if (res.ok) {
-          setSuccessMsg(`Account created for @${res.user.username}!`);
-          setTimeout(() => {
-            onSuccess(res.user);
-            onClose();
-          }, 600);
-        } else {
-          setError(res.error || 'Failed to create account.');
+          return;
         }
       }
+
+      setError(serverData?.error || 'Authentication failed.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'An unexpected error occurred');
     } finally {
@@ -74,7 +99,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         className="relative w-full max-w-md bg-[#0f172a] border border-slate-700/80 rounded-2xl shadow-2xl p-6 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Header */}
         <div className="flex items-center justify-between pb-4 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
@@ -85,7 +109,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
                 {mode === 'signin' ? 'Sign In to LottoBet' : 'Create Account'}
               </h3>
               <p className="text-[11px] text-slate-400">
-                Only username & password required
+                Username & password
               </p>
             </div>
           </div>
@@ -97,7 +121,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
           </button>
         </div>
 
-        {/* Tab Switcher: Sign In vs Register */}
         <div className="grid grid-cols-2 gap-1 p-1 bg-slate-900 rounded-xl mt-4 border border-slate-800 text-xs font-semibold">
           <button
             type="button"
@@ -129,7 +152,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
           </button>
         </div>
 
-        {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4 mt-5">
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
@@ -193,7 +215,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         </form>
 
         <p className="text-[11px] text-slate-500 text-center mt-4">
-          Credentials are kept secure with salted SHA-256 hashes.
+          Passwords are hashed with scrypt on the server. Sessions use signed HTTP-only cookies.
         </p>
       </div>
     </div>

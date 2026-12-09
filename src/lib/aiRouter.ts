@@ -65,12 +65,8 @@ export async function executeAiRouter(req: AiRouterRequest): Promise<AiRouterRes
   const temperature = req.temperature ?? 0.4;
   const systemInstruction = req.systemInstruction || 'You are LottoBet AI Betting Assistant.';
 
-  // 1. Resolve API Key
-  let apiKey = (req.apiKey || '').trim();
-  if (!apiKey && provider === 'gemini') {
-    // Optional fallback to server environment key for Gemini if no user BYOK key is supplied
-    apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  }
+  // 1. Resolve API Key (strictly user-supplied; server GEMINI_API_KEY is never used)
+  const apiKey = (req.apiKey || '').trim();
 
   if (!apiKey) {
     const providerName = provider === 'gemini' ? 'Google Gemini' : provider === 'openrouter' ? 'OpenRouter' : 'Mistral';
@@ -79,7 +75,7 @@ export async function executeAiRouter(req: AiRouterRequest): Promise<AiRouterRes
       reply: '',
       provider,
       model: req.model || '',
-      error: `Missing API key for ${providerName}. Please enter your key in the BYOK Settings Panel.`,
+      error: `Missing API key for ${providerName}. AI calls run directly from your browser via the Encrypted Vault in Settings.`,
       errorCode: 'INVALID_KEY',
     };
   }

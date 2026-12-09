@@ -1,12 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchResultsForDate } from '@/lib/resultsFetcher';
+import { fetchResultsForDate, fetchResultsForDates } from '@/lib/resultsFetcher';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
+    const datesParam = searchParams.get('dates');
     const date = searchParams.get('date') || undefined;
+
+    if (datesParam) {
+      const dateList = datesParam
+        .split(',')
+        .map((d) => d.trim())
+        .filter(Boolean);
+      const data = await fetchResultsForDates(dateList);
+      return NextResponse.json(data);
+    }
 
     const data = await fetchResultsForDate(date);
     return NextResponse.json(data);

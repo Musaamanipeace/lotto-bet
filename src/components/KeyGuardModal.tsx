@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Key, Lock, ArrowRight, X, ShieldAlert, Sparkles } from 'lucide-react';
+import { Key, Lock, ArrowRight, X } from 'lucide-react';
 
 interface KeyGuardModalProps {
   isOpen: boolean;
@@ -42,14 +42,14 @@ export const KeyGuardModal: React.FC<KeyGuardModalProps> = ({
 
         <div className="space-y-2">
           <h2 id="keyguard-modal-title" className="text-lg font-black text-white">
-            API Key Required
+            Unlock Encrypted AI Vault
           </h2>
           <div className="inline-block px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300 font-semibold text-xs mb-1">
-            {featureName} is locked in Guest Mode
+            {featureName} requires an unlocked browser AI key
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
             {description ||
-              `To execute ${featureName}, bring your own private API key (Google Gemini, OpenRouter, or Mistral). Keys are stored 100% locally on your device.`}
+              `Configure and unlock your private AI key in Settings. Your key stays encrypted when locked and is never sent to the app server.`}
           </p>
         </div>
 
@@ -60,10 +60,10 @@ export const KeyGuardModal: React.FC<KeyGuardModalProps> = ({
               onClose();
               onOpenSettings();
             }}
-            className="w-full py-2.5 px-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 active:scale-98"
+            className="w-full py-2.5 px-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20"
           >
             <Key className="w-4 h-4" />
-            <span>Open Settings & Configure Key</span>
+            <span>Open Settings & Unlock Vault</span>
             <ArrowRight className="w-4 h-4 ml-1" />
           </button>
 
@@ -72,7 +72,7 @@ export const KeyGuardModal: React.FC<KeyGuardModalProps> = ({
             onClick={onClose}
             className="w-full py-2 text-xs font-semibold text-slate-400 hover:text-slate-200 transition-colors"
           >
-            Continue with Random Picks
+            Continue Without AI Chat
           </button>
         </div>
       </div>

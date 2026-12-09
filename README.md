@@ -1,6 +1,6 @@
 # LottoBet - Odds Filter & Betslip Generator
 
-A multi-bookie odds filter and betslip generator for **SportyBet Kenya**. The app ingests upcoming football fixtures and their market odds, applies filtering criteria (double chance, home win, over/under thresholds), and produces a randomized accumulator betslip that can be exported as a SportyBet booking code.
+A **SportyBet Kenya** odds filter and betslip generator for Football, Tennis, and Basketball. The app ingests upcoming fixtures and market odds from SportyBet, applies per-sport filtering criteria, evaluates market vs model probability (football), and exports SportyBet football booking codes.
 
 ## Features
 

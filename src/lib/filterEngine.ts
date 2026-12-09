@@ -1,4 +1,22 @@
-import { StandardGame, FilterCriteria, SelectedPick, BookieId, GameMarkets, SportyBetMarket } from '@/types';
+import {
+  StandardGame,
+  FilterCriteria,
+  FilterStateV2,
+  FilterTemplate,
+  SelectedPick,
+  BookieId,
+  GameMarkets,
+  SportyBetMarket,
+  Sport,
+  ParsedSportMarket,
+} from '@/types';
+import {
+  AvailableGamesDisplayFilter,
+  cardMatchesLine,
+  isFilterStateV2,
+  migrateFilterState,
+  subMatchesRange,
+} from './filter-state';
 
 /**
  * Normalizes team or league names: converts to lowercase, strips accents/diacritics,
@@ -216,105 +234,122 @@ export interface GameEvaluation {
   selectedCompany: 'ALL' | BookieId;
 }
 
+function getEffectiveParsedMarkets(game: StandardGame, sport: Sport): ParsedSportMarket[] {
+  if (Array.isArray(game.parsedMarkets) && game.parsedMarkets.length > 0) {
+    return game.parsedMarkets.filter((m) => !m.signalOnly && m.kind !== null);
+  }
+  const derived: ParsedSportMarket[] = [];
+  if (sport === 'tennis' || sport === 'basketball') {
+    if (game.markets.homeWin && game.markets.awayWin) {
+      derived.push({
+        sport,
+        marketId: sport === 'tennis' ? '186' : '219',
+        desc: sport === 'tennis' ? 'Winner' : 'Winner (incl. OT)',
+        kind: 'match_winner',
+        period: 'ft',
+        signalOnly: false,
+        specifier: null,
+        specifierMap: {},
+        line: null,
+        marginFreePair: true,
+        outcomes: [
+          { outcomeId: '4', label: game.homeTeam, odd: game.markets.homeWin.odd, isActive: true, impliedProb: null },
+          { outcomeId: '5', label: game.awayTeam, odd: game.markets.awayWin.odd, isActive: true, impliedProb: null },
+        ],
+      });
+    }
+  }
+  return derived;
+}
+
 /**
- * Evaluates games against criteria and returns only those that meet company filters,
- * preferred markets, timeframe constraints, and active match status.
+ * Evaluates games against FilterCriteria or FilterStateV2 across Football, Tennis, and Basketball.
+ * Uses per-sub-selection ranges for every market card and enforces per-sport on/off toggles.
  */
 export function evaluateAndFilterGames(
   games: StandardGame[],
-  criteria: FilterCriteria,
+  criteriaOrState: FilterCriteria | FilterStateV2,
   now: Date = new Date()
 ): GameEvaluation[] {
+  const state: FilterStateV2 = isFilterStateV2(criteriaOrState)
+    ? criteriaOrState
+    : migrateFilterState(criteriaOrState);
+
   const results: GameEvaluation[] = [];
   const nowMs = now.getTime();
-  const maxMs = criteria.timeframeHours ? nowMs + criteria.timeframeHours * 60 * 60 * 1000 : null;
-
-  const normalizedSearch = criteria.searchQuery ? normalizeTeamName(criteria.searchQuery) : '';
+  const maxMs = state.timeframeHours ? nowMs + state.timeframeHours * 60 * 60 * 1000 : null;
+  const normalizedSearch = state.searchQuery ? normalizeTeamName(state.searchQuery) : '';
 
   for (const game of games) {
-    // 1. Company Filter: check if game is offered by the selected bookmaker
-    if (criteria.selectedCompany !== 'ALL') {
-      const isOffered = game.bookies && game.bookies.includes(criteria.selectedCompany);
-      if (!isOffered) {
-        continue;
-      }
-    }
-
-    // 1b. Cashout Filter: filter matches that explicitly support Cashout
-    if (criteria.cashoutOnly && !game.cashoutAvailable) {
+    const sport: Sport = game.sport === 'tennis' || game.sport === 'basketball' ? game.sport : 'football';
+    const sportFilter = state.sports[sport];
+    if (!sportFilter || !sportFilter.enabled) {
       continue;
     }
 
-    // 2. Filter out non-prematch statuses
+    // 1. Company Filter
+    if (state.selectedCompany !== 'ALL') {
+      const isOffered = game.bookies && game.bookies.includes(state.selectedCompany);
+      if (!isOffered) continue;
+    }
+
+    // 1b. Cashout Filter
+    if (state.cashoutOnly && !game.cashoutAvailable) {
+      continue;
+    }
+
+    // 2. Prematch status only
     if (game.status === 'IN_PLAY' || game.status === 'CANCELLED' || game.status === 'POSTPONED') {
       continue;
     }
 
-    // 3. Validate Kickoff time
+    // 3. Kickoff time check
     const kickoffMs = new Date(game.kickoffTime).getTime();
     if (isNaN(kickoffMs)) continue;
+    if (kickoffMs < nowMs + 2 * 60 * 1000) continue;
+    if (maxMs && kickoffMs > maxMs) continue;
 
-    // Must be in the future (at least 2 minutes from now)
-    if (kickoffMs < nowMs + 2 * 60 * 1000) {
-      continue;
-    }
-
-    if (maxMs && kickoffMs > maxMs) {
-      continue;
-    }
-
-    // 4. Normalized Names
+    // 4. Normalized names
     const normHome = normalizeTeamName(game.homeTeam);
     const normAway = normalizeTeamName(game.awayTeam);
     const normLeague = normalizeTeamName(game.league);
 
     // 5. League Filter
-    if (criteria.selectedLeague && criteria.selectedLeague !== 'ALL') {
-      if (normalizeTeamName(criteria.selectedLeague) !== normLeague) {
+    if (state.selectedLeague && state.selectedLeague !== 'ALL') {
+      if (normalizeTeamName(state.selectedLeague) !== normLeague) {
         continue;
       }
     }
 
     // 6. Search Query Filter
     if (normalizedSearch) {
-      const matchHome = normHome.includes(normalizedSearch);
-      const matchAway = normAway.includes(normalizedSearch);
-      const matchLeague = normLeague.includes(normalizedSearch);
-      if (!matchHome && !matchAway && !matchLeague) {
+      if (
+        !normHome.includes(normalizedSearch) &&
+        !normAway.includes(normalizedSearch) &&
+        !normLeague.includes(normalizedSearch)
+      ) {
         continue;
       }
     }
 
-    // 7. Choose Markets based on selected company
     const activeMarkets: GameMarkets =
-      (criteria.selectedCompany !== 'ALL' && game.companyOdds?.[criteria.selectedCompany]) ||
+      (state.selectedCompany !== 'ALL' && game.companyOdds?.[state.selectedCompany]) ||
       game.markets;
-
-    // 7b. SportyBet native market data for booking code generation
     const sportyIds = game.sportyMarkets;
 
-    // Optional: only games that already have usable SportyBet market payloads
-    if (criteria.requireFullMarketData) {
+    if (state.requireFullMarketData) {
       const hasBookableMarkets =
         Array.isArray(sportyIds) &&
         sportyIds.length > 0 &&
-        sportyIds.some(
-          (m) =>
-            (m.marketId === '1' || m.marketId === '10' || m.marketId === '18' || m.marketId === '29') &&
-            m.outcomes.length > 0
-        );
-      if (!hasBookableMarkets) {
-        continue;
-      }
+        sportyIds.some((m) => !m.signalOnly && m.outcomes.length > 0);
+      if (!hasBookableMarkets) continue;
     }
 
-    // 8. Market Evaluation
     const eligiblePicks: SelectedPick[] = [];
     const pickBookie: BookieId | undefined =
-      criteria.selectedCompany !== 'ALL' ? criteria.selectedCompany : undefined;
+      state.selectedCompany !== 'ALL' ? state.selectedCompany : 'sportybet:ke';
+    const mustHaveIds = state.requireFullMarketData;
 
-    // Require SportyBet IDs only when user asked for bookable-only slips
-    const mustHaveIds = criteria.requireFullMarketData;
     const pushPick = (
       base: Omit<SelectedPick, 'marketId' | 'outcomeId' | 'specifier' | 'bookie'>,
       ids: { marketId?: string; outcomeId?: string; specifier?: string | null }
@@ -322,6 +357,7 @@ export function evaluateAndFilterGames(
       if (mustHaveIds && (!ids.marketId || !ids.outcomeId)) return;
       eligiblePicks.push({
         ...base,
+        sport,
         marketId: ids.marketId,
         outcomeId: ids.outcomeId,
         specifier: ids.specifier,
@@ -329,19 +365,16 @@ export function evaluateAndFilterGames(
       });
     };
 
-    // Double Chance (1X, 12, X2)
-    if (criteria.enableDoubleChance && activeMarkets.doubleChance) {
-      const allow1X = criteria.enableDc1X !== false;
-      const allow12 = criteria.enableDc12 !== false;
-      const allowX2 = criteria.enableDcX2 !== false;
+    if (sport === 'football') {
+      const cards = sportFilter.cards;
 
-      for (const dc of activeMarkets.doubleChance) {
-        const p = (dc.pick || '').toUpperCase().trim();
-        if (p === '1X' && !allow1X) continue;
-        if (p === '12' && !allow12) continue;
-        if (p === 'X2' && !allowX2) continue;
-
-        if (dc.odd >= criteria.dcMin && dc.odd <= criteria.dcMax) {
+      // Double Chance (1X, 12, X2) — each sub has its own enabled + [low, high]
+      const dcCard = cards.double_chance;
+      if (dcCard && dcCard.enabled !== false && activeMarkets.doubleChance) {
+        for (const dc of activeMarkets.doubleChance) {
+          const subKey = (dc.pick || '').toUpperCase().trim();
+          const sub = dcCard.subs[subKey];
+          if (!subMatchesRange(sub, dc.odd)) continue;
           const ids = findSportyBetIds(sportyIds, 'Double Chance', dc.pick);
           pushPick(
             {
@@ -354,72 +387,21 @@ export function evaluateAndFilterGames(
               marketName: 'Double Chance',
               pick: dc.pick,
               odd: dc.odd,
+              period: 'ft',
+              cardKey: 'double_chance',
+              subKey,
             },
             ids
           );
         }
       }
-    }
 
-    // Home Win (1)
-    if (criteria.enableHomeWin && activeMarkets.homeWin) {
-      const hw = activeMarkets.homeWin;
-      if (hw.odd >= criteria.homeWinMin && hw.odd <= criteria.homeWinMax) {
-        const ids = findSportyBetIds(sportyIds, 'Home Win', hw.pick);
-        pushPick(
-          {
-            gameId: game.id,
-            eventId: game.eventId,
-            homeTeam: game.homeTeam,
-            awayTeam: game.awayTeam,
-            league: game.league,
-            kickoffTime: game.kickoffTime,
-            marketName: 'Home Win',
-            pick: '1',
-            odd: hw.odd,
-          },
-          ids
-        );
-      }
-    }
-
-    // Away Win (2)
-    if (criteria.enableAwayWin && activeMarkets.awayWin) {
-      const aw = activeMarkets.awayWin;
-      if (aw.odd >= criteria.awayWinMin && aw.odd <= criteria.awayWinMax) {
-        const ids = findSportyBetIds(sportyIds, 'Away Win', aw.pick);
-        pushPick(
-          {
-            gameId: game.id,
-            eventId: game.eventId,
-            homeTeam: game.homeTeam,
-            awayTeam: game.awayTeam,
-            league: game.league,
-            kickoffTime: game.kickoffTime,
-            marketName: 'Away Win',
-            pick: '2',
-            odd: aw.odd,
-          },
-          ids
-        );
-      }
-    }
-
-    // Over goals — multi-selection (0.5 and 1.5 simultaneously) + odds range
-    if (criteria.enableOver && activeMarkets.overUnder) {
-      const activeOverLines: ('0.5' | '1.5')[] =
-        Array.isArray(criteria.overGoalLines) && criteria.overGoalLines.length > 0
-          ? criteria.overGoalLines
-          : criteria.overGoalLine
-            ? [criteria.overGoalLine]
-            : ['0.5', '1.5'];
-      const oMin = criteria.overMin ?? 1.01;
-      const oMax = criteria.overMax ?? 10;
-
-      for (const line of activeOverLines) {
-        const overPick = activeMarkets.overUnder.find((m) => m.pick === `Over ${line}`);
-        if (overPick && overPick.odd >= oMin && overPick.odd <= oMax) {
-          const ids = findSportyBetIds(sportyIds, `Over ${line}`, overPick.pick);
+      // Home Win (1)
+      const hwCard = cards.home_win;
+      if (hwCard && hwCard.enabled !== false && activeMarkets.homeWin) {
+        const hw = activeMarkets.homeWin;
+        if (subMatchesRange(hwCard.subs['1'], hw.odd)) {
+          const ids = findSportyBetIds(sportyIds, 'Home Win', hw.pick);
           pushPick(
             {
               gameId: game.id,
@@ -428,31 +410,24 @@ export function evaluateAndFilterGames(
               awayTeam: game.awayTeam,
               league: game.league,
               kickoffTime: game.kickoffTime,
-              marketName: `Over ${line}`,
-              pick: `Over ${line}`,
-              odd: overPick.odd,
+              marketName: 'Home Win',
+              pick: '1',
+              odd: hw.odd,
+              period: 'ft',
+              cardKey: 'home_win',
+              subKey: '1',
             },
             ids
           );
         }
       }
-    }
 
-    // Under goals — multi-selection (3.5 and 4.5 simultaneously) + odds range
-    if (criteria.enableUnder && activeMarkets.overUnder) {
-      const activeLines: ('3.5' | '4.5')[] =
-        Array.isArray(criteria.underGoalLines) && criteria.underGoalLines.length > 0
-          ? criteria.underGoalLines
-          : criteria.underGoalLine
-            ? [criteria.underGoalLine]
-            : ['3.5'];
-      const uMin = criteria.underMin ?? 1.05;
-      const uMax = criteria.underMax ?? 10;
-
-      for (const line of activeLines) {
-        const underPick = activeMarkets.overUnder.find((m) => m.pick === `Under ${line}`);
-        if (underPick && underPick.odd >= uMin && underPick.odd <= uMax) {
-          const ids = findSportyBetIds(sportyIds, `Under ${line}`, underPick.pick);
+      // Away Win (2)
+      const awCard = cards.away_win;
+      if (awCard && awCard.enabled !== false && activeMarkets.awayWin) {
+        const aw = activeMarkets.awayWin;
+        if (subMatchesRange(awCard.subs['2'], aw.odd)) {
+          const ids = findSportyBetIds(sportyIds, 'Away Win', aw.pick);
           pushPick(
             {
               gameId: game.id,
@@ -461,63 +436,269 @@ export function evaluateAndFilterGames(
               awayTeam: game.awayTeam,
               league: game.league,
               kickoffTime: game.kickoffTime,
-              marketName: `Under ${line}`,
-              pick: `Under ${line}`,
-              odd: underPick.odd,
+              marketName: 'Away Win',
+              pick: '2',
+              odd: aw.odd,
+              period: 'ft',
+              cardKey: 'away_win',
+              subKey: '2',
             },
             ids
           );
         }
       }
-    }
 
-    // Both teams to score (BTTS) — multi-selection (GG and NGG simultaneously) + odds range
-    if (criteria.enableBtts && activeMarkets.btts) {
-      const bMin = criteria.bttsMin ?? 1.01;
-      const bMax = criteria.bttsMax ?? 10;
-      const activeSelections: string[] =
-        Array.isArray(criteria.bttsSelections) && criteria.bttsSelections.length > 0
-          ? criteria.bttsSelections
-          : ['GG', 'NGG'];
+      // Over Goals (0.5 and 1.5)
+      const overCard = cards.over_goals;
+      if (overCard && overCard.enabled !== false && activeMarkets.overUnder) {
+        for (const line of ['0.5', '1.5'] as const) {
+          const subKey = `over_${line}`;
+          const lineNum = Number(line);
+          const overPick = activeMarkets.overUnder.find((m) => m.pick === `Over ${line}`);
+          if (
+            overPick &&
+            subMatchesRange(overCard.subs[subKey], overPick.odd) &&
+            cardMatchesLine(overCard, lineNum)
+          ) {
+            const ids = findSportyBetIds(sportyIds, `Over ${line}`, overPick.pick);
+            pushPick(
+              {
+                gameId: game.id,
+                eventId: game.eventId,
+                homeTeam: game.homeTeam,
+                awayTeam: game.awayTeam,
+                league: game.league,
+                kickoffTime: game.kickoffTime,
+                marketName: `Over ${line}`,
+                pick: `Over ${line}`,
+                odd: overPick.odd,
+                period: 'ft',
+                line: lineNum,
+                cardKey: 'over_goals',
+                subKey,
+              },
+              ids
+            );
+          }
+        }
+      }
 
-      for (const bt of activeMarkets.btts) {
-        if (bt.odd < bMin || bt.odd > bMax) continue;
-        const normPick = bt.pick.toUpperCase();
-        const isGg = normPick === 'GG' || normPick === 'YES';
-        const isNg = normPick === 'NG' || normPick === 'NGG' || normPick === 'NO';
+      // Under Goals (3.5 and 4.5)
+      const underCard = cards.under_goals;
+      if (underCard && underCard.enabled !== false && activeMarkets.overUnder) {
+        for (const line of ['3.5', '4.5'] as const) {
+          const subKey = `under_${line}`;
+          const lineNum = Number(line);
+          const underPick = activeMarkets.overUnder.find((m) => m.pick === `Under ${line}`);
+          if (
+            underPick &&
+            subMatchesRange(underCard.subs[subKey], underPick.odd) &&
+            cardMatchesLine(underCard, lineNum)
+          ) {
+            const ids = findSportyBetIds(sportyIds, `Under ${line}`, underPick.pick);
+            pushPick(
+              {
+                gameId: game.id,
+                eventId: game.eventId,
+                homeTeam: game.homeTeam,
+                awayTeam: game.awayTeam,
+                league: game.league,
+                kickoffTime: game.kickoffTime,
+                marketName: `Under ${line}`,
+                pick: `Under ${line}`,
+                odd: underPick.odd,
+                period: 'ft',
+                line: lineNum,
+                cardKey: 'under_goals',
+                subKey,
+              },
+              ids
+            );
+          }
+        }
+      }
 
-        const matchesFilter =
-          (isGg && activeSelections.includes('GG')) ||
-          (isNg && (activeSelections.includes('NGG') || activeSelections.includes('NG')));
+      // BTTS (GG / NGG)
+      const bttsCard = cards.btts;
+      if (bttsCard && bttsCard.enabled !== false && activeMarkets.btts) {
+        for (const bt of activeMarkets.btts) {
+          const normPick = bt.pick.toUpperCase();
+          const isGg = normPick === 'GG' || normPick === 'YES';
+          const isNg = normPick === 'NG' || normPick === 'NGG' || normPick === 'NO';
+          const subKey = isGg ? 'GG' : isNg ? 'NGG' : normPick;
+          if (!subMatchesRange(bttsCard.subs[subKey], bt.odd)) continue;
+          const ids = findSportyBetIds(sportyIds, 'BTTS', bt.pick);
+          pushPick(
+            {
+              gameId: game.id,
+              eventId: game.eventId,
+              homeTeam: game.homeTeam,
+              awayTeam: game.awayTeam,
+              league: game.league,
+              kickoffTime: game.kickoffTime,
+              marketName: 'BTTS',
+              pick: bt.pick,
+              odd: bt.odd,
+              period: 'ft',
+              cardKey: 'btts',
+              subKey,
+            },
+            ids
+          );
+        }
+      }
+    } else if (sport === 'tennis') {
+      const cards = sportFilter.cards;
+      const parsed = getEffectiveParsedMarkets(game, 'tennis');
 
-        if (!matchesFilter) continue;
+      for (const m of parsed) {
+        if (m.signalOnly) continue;
+        if (m.marketId === '186' && m.kind === 'match_winner') {
+          const card = cards.match_winner;
+          if (!card || card.enabled === false) continue;
+          for (const o of m.outcomes) {
+            if (!o.isActive) continue;
+            const subKey = o.outcomeId === '4' ? 'player_1' : o.outcomeId === '5' ? 'player_2' : '';
+            if (!subKey || !subMatchesRange(card.subs[subKey], o.odd)) continue;
+            pushPick(
+              {
+                gameId: game.id,
+                eventId: game.eventId,
+                homeTeam: game.homeTeam,
+                awayTeam: game.awayTeam,
+                league: game.league,
+                kickoffTime: game.kickoffTime,
+                marketName: 'Match Winner',
+                pick: subKey === 'player_1' ? '1' : '2',
+                odd: o.odd,
+                period: 'ft',
+                line: null,
+                cardKey: 'match_winner',
+                subKey,
+                impliedProb: o.impliedProb,
+              },
+              { marketId: m.marketId, outcomeId: o.outcomeId, specifier: m.specifier }
+            );
+          }
+        } else if (m.marketId === '189' && m.kind === 'over_under') {
+          const card = cards.total_games;
+          if (!card || card.enabled === false) continue;
+          if (!cardMatchesLine(card, m.line)) continue;
+          for (const o of m.outcomes) {
+            if (!o.isActive) continue;
+            const subKey = o.outcomeId === '12' ? 'over' : o.outcomeId === '13' ? 'under' : '';
+            if (!subKey || !subMatchesRange(card.subs[subKey], o.odd)) continue;
+            pushPick(
+              {
+                gameId: game.id,
+                eventId: game.eventId,
+                homeTeam: game.homeTeam,
+                awayTeam: game.awayTeam,
+                league: game.league,
+                kickoffTime: game.kickoffTime,
+                marketName: 'Total Games',
+                pick: o.label,
+                odd: o.odd,
+                period: 'ft',
+                line: m.line,
+                cardKey: 'total_games',
+                subKey,
+                impliedProb: o.impliedProb,
+              },
+              { marketId: m.marketId, outcomeId: o.outcomeId, specifier: m.specifier }
+            );
+          }
+        }
+      }
+    } else if (sport === 'basketball') {
+      const cards = sportFilter.cards;
+      const parsed = getEffectiveParsedMarkets(game, 'basketball');
 
-        const ids = findSportyBetIds(sportyIds, 'BTTS', bt.pick);
-        pushPick(
-          {
-            gameId: game.id,
-            eventId: game.eventId,
-            homeTeam: game.homeTeam,
-            awayTeam: game.awayTeam,
-            league: game.league,
-            kickoffTime: game.kickoffTime,
-            marketName: 'BTTS',
-            pick: bt.pick,
-            odd: bt.odd,
-          },
-          ids
-        );
+      for (const m of parsed) {
+        if (m.signalOnly) continue;
+        if (m.marketId === '219' && m.kind === 'match_winner') {
+          const card = cards.moneyline;
+          if (!card || card.enabled === false) continue;
+          for (const o of m.outcomes) {
+            if (!o.isActive) continue;
+            const subKey = o.outcomeId === '4' ? 'home' : o.outcomeId === '5' ? 'away' : '';
+            if (!subKey || !subMatchesRange(card.subs[subKey], o.odd)) continue;
+            pushPick(
+              {
+                gameId: game.id,
+                eventId: game.eventId,
+                homeTeam: game.homeTeam,
+                awayTeam: game.awayTeam,
+                league: game.league,
+                kickoffTime: game.kickoffTime,
+                marketName: 'Winner (incl. OT)',
+                pick: subKey === 'home' ? '1' : '2',
+                odd: o.odd,
+                period: 'ft',
+                line: null,
+                cardKey: 'moneyline',
+                subKey,
+                impliedProb: o.impliedProb,
+              },
+              { marketId: m.marketId, outcomeId: o.outcomeId, specifier: m.specifier }
+            );
+          }
+        } else if (m.kind === 'over_under') {
+          const cardKeyMap: Record<string, string> = {
+            '225:ft': 'game_total',
+            '236:q1': 'q1_total',
+            '236:q2': 'q2_total',
+            '236:q3': 'q3_total',
+            '236:q4': 'q4_total',
+            '68:h1': 'h1_total',
+            '90:h2': 'h2_total',
+          };
+          const marketLabelMap: Record<string, string> = {
+            game_total: 'Game Total (incl. OT)',
+            q1_total: '1st Quarter Total',
+            q2_total: '2nd Quarter Total',
+            q3_total: '3rd Quarter Total',
+            q4_total: '4th Quarter Total',
+            h1_total: '1st Half Total',
+            h2_total: '2nd Half Total',
+          };
+          const cardKey = cardKeyMap[`${m.marketId}:${m.period}`];
+          if (!cardKey) continue;
+          const card = cards[cardKey];
+          if (!card || card.enabled === false) continue;
+          if (!cardMatchesLine(card, m.line)) continue;
+
+          for (const o of m.outcomes) {
+            if (!o.isActive) continue;
+            const subKey = o.outcomeId === '12' ? 'over' : o.outcomeId === '13' ? 'under' : '';
+            if (!subKey || !subMatchesRange(card.subs[subKey], o.odd)) continue;
+            const periodTag = m.period !== 'ft' ? `${m.period.toUpperCase()} ` : '';
+            pushPick(
+              {
+                gameId: game.id,
+                eventId: game.eventId,
+                homeTeam: game.homeTeam,
+                awayTeam: game.awayTeam,
+                league: game.league,
+                kickoffTime: game.kickoffTime,
+                marketName: marketLabelMap[cardKey] || m.desc,
+                pick: `${periodTag}${o.label}`,
+                odd: o.odd,
+                period: m.period,
+                line: m.line,
+                cardKey,
+                subKey,
+                impliedProb: o.impliedProb,
+              },
+              { marketId: m.marketId, outcomeId: o.outcomeId, specifier: m.specifier }
+            );
+          }
+        }
       }
     }
 
     if (eligiblePicks.length > 0) {
-      // Sort by optimal odds (closest to 1.15)
-      const sorted = [...eligiblePicks].sort((a, b) => {
-        const diffA = Math.abs(a.odd - 1.15);
-        const diffB = Math.abs(b.odd - 1.15);
-        return diffA - diffB;
-      });
-
+      const sorted = [...eligiblePicks].sort((a, b) => Math.abs(a.odd - 1.15) - Math.abs(b.odd - 1.15));
       results.push({
         game,
         normalizedHome: normHome,
@@ -525,15 +706,88 @@ export function evaluateAndFilterGames(
         eligiblePicks,
         bestPick: sorted[0],
         targetMarkets: activeMarkets,
-        selectedCompany: criteria.selectedCompany,
+        selectedCompany: state.selectedCompany,
       });
     }
   }
 
-  // Sort games by kickoff time ascending
   return results.sort(
     (a, b) => new Date(a.game.kickoffTime).getTime() - new Date(b.game.kickoffTime).getTime()
   );
+}
+
+/**
+ * Available Games display filter (P5):
+ * Changes ONLY what is displayed (sport, single card or template, odds range),
+ * never mutating the caller's saved FilterStateV2.
+ */
+export function applyDisplayFilters(
+  games: StandardGame[],
+  savedState: FilterStateV2,
+  displayFilter: AvailableGamesDisplayFilter,
+  templates: FilterTemplate[],
+  now: Date = new Date()
+): GameEvaluation[] {
+  let effectiveState = savedState;
+
+  if (displayFilter.filterKey.startsWith('template:')) {
+    const tplId = displayFilter.filterKey.slice('template:'.length);
+    const tpl = templates.find((t) => t.id === tplId);
+    if (tpl) {
+      effectiveState = {
+        ...tpl.filter,
+        selectedCompany: savedState.selectedCompany,
+        timeframeHours: savedState.timeframeHours,
+        searchQuery: savedState.searchQuery,
+        selectedLeague: savedState.selectedLeague,
+      };
+    }
+  }
+
+  let evals = evaluateAndFilterGames(games, effectiveState, now);
+
+  if (displayFilter.sport !== 'ALL') {
+    evals = evals.filter((ev) => (ev.game.sport ?? 'football') === displayFilter.sport);
+  }
+
+  if (displayFilter.filterKey.startsWith('card:')) {
+    const parts = displayFilter.filterKey.split(':');
+    const targetSport = parts[1];
+    const targetCardKey = parts[2];
+    evals = evals
+      .map((ev) => {
+        const gSport = ev.game.sport ?? 'football';
+        if (gSport !== targetSport) return { ...ev, eligiblePicks: [] };
+        const filteredPicks = ev.eligiblePicks.filter((p) => p.cardKey === targetCardKey);
+        return {
+          ...ev,
+          eligiblePicks: filteredPicks,
+          bestPick: filteredPicks[0] || null,
+        };
+      })
+      .filter((ev) => ev.eligiblePicks.length > 0);
+  }
+
+  const minOdd = displayFilter.oddsMin;
+  const maxOdd = displayFilter.oddsMax;
+  if (minOdd !== null || maxOdd !== null) {
+    evals = evals
+      .map((ev) => {
+        const filteredPicks = ev.eligiblePicks.filter((p) => {
+          if (minOdd !== null && p.odd < minOdd) return false;
+          if (maxOdd !== null && p.odd > maxOdd) return false;
+          return true;
+        });
+        return {
+          ...ev,
+          eligiblePicks: filteredPicks,
+          bestPick: filteredPicks[0] || null,
+        };
+      })
+      .filter((ev) => ev.eligiblePicks.length > 0);
+  }
+
+  return evals;
 }
 
 /**

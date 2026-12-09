@@ -1,340 +1,445 @@
-/**
- * Targeted-odds selection. Honours explicit odds instructions from the user
- * ("a 2.0 game", "20 odds", "between 1.4 and 1.6", ...) instead of falling
- * back to the safe-tier pools. Pure functions over a minimal row shape —
- * no I/O. Rows for AiPicks are provided by `toTargetRow()` in ai-picks.ts.
- */
-import { ACCUMULATOR, TARGETING, type LegTolerance } from './criteria.ts';
+import { PROVISIONAL_CRITERIA } from './criteria';
+import { SelectedPick } from '@/types';
 
-export type TargetRow = {
-  id: string;
-  gameId: string;
-  bookmaker: string;
-  home: string;
-  away: string;
-  odds: number;
-  /** Margin-free probability when known (never a model estimate). */
-  impliedProbability?: number | null;
-  /** Model estimate when the model exists. */
-  modelProbability?: number | null;
-  /** Criteria coverage 0..1 (passed/verifiable) for tie-breaking. */
-  coverage?: number;
-  /** Fit score with the implied-probability weight removed (used to rank). */
-  fitBiasFree?: number;
-  /** Full fit score (fallback for ranking). */
-  fitScore?: number;
-  /** League priority index (lower = higher priority). */
+export type OddsInstruction =
+  | { kind: 'none' }
+  | { kind: 'total'; targetTotal: number; count?: number }
+  | { kind: 'per_leg'; targetOdd: number; count: number }
+  | { kind: 'range'; minOdd: number; maxOdd: number; count: number };
+
+export interface TargetingCandidate {
+  pick: SelectedPick;
+  /** Fit score in [0, 1] from strategy rules / scorecard (never implied probability) */
+  fitScore: number;
+  /** Count of active rules / criteria satisfied */
+  criteriaCoverage?: number;
+  /** Signed disparity market - model; negative means model > market */
+  gapPts?: number | null;
+  /** Lower number = higher league priority */
   leaguePriority?: number;
-  /** Pick label: 'Verified' | 'Best fit'. */
-  label?: 'Verified' | 'Best fit';
-  /** Original pick tier, when the row came from an AiPick. */
-  tier?: 'safe' | 'balanced' | 'value';
-  /** Original pick, when the row came from an AiPick. */
-  pick?: unknown;
-};
-
-export type LegWindow = { min: number; max: number };
-
-const EPS = 1e-9;
-
-/** Widening multipliers applied through the steps: [1.08, 1.23, 1.53]. */
-function widenMultiplier(steps: readonly LegTolerance[]): number {
-  return 1 + steps.reduce((a, b) => a + b, 0);
 }
 
-export function windowAround(target: number, multiplier: number): LegWindow {
-  return { min: target / multiplier, max: target * multiplier };
-}
-
-function inWindow(r: TargetRow, w: LegWindow): boolean {
-  return r.odds >= w.min - EPS && r.odds <= w.max + EPS;
-}
-
-/** Model-vs-implied disparity in points (higher = model more optimistic). */
-function modelDisparity(r: TargetRow): number | null {
-  if (r.modelProbability === undefined || r.modelProbability === null) return null;
-  return (r.modelProbability - (r.impliedProbability ?? 0)) * 100;
-}
-
-function fmt(n: number): string {
-  return n.toFixed(2);
-}
-
-/**
- * Rank inside the window for per-leg picks: fit score without the
- * implied-probability bias, then criteria coverage, then model disparity
- * (higher is better, rows with a model first), then league priority, then
- * odds closest to the target.
- */
-function rankDesc(a: TargetRow, b: TargetRow, target?: number): number {
-  const fa = a.fitBiasFree ?? a.fitScore ?? 0;
-  const fb = b.fitBiasFree ?? b.fitScore ?? 0;
-  if (fa !== fb) return fb - fa;
-
-  const ca = a.coverage ?? 0;
-  const cb = b.coverage ?? 0;
-  if (ca !== cb) return cb - ca;
-
-  const ma = modelDisparity(a);
-  const mb = modelDisparity(b);
-  if (ma !== mb && (ma !== null || mb !== null)) return (mb ?? -Infinity) - (ma ?? -Infinity);
-
-  const la = a.leaguePriority ?? Number.MAX_SAFE_INTEGER;
-  const lb = b.leaguePriority ?? Number.MAX_SAFE_INTEGER;
-  let d = la - lb;
-  if (d !== 0) return d;
-
-  if (target !== undefined) {
-    const pa = Math.abs(Math.log(a.odds / target));
-    const pb = Math.abs(Math.log(b.odds / target));
-    if (pa !== pb) return pa - pb;
-  }
-  return a.id.localeCompare(b.id);
-}
-
-/** Best single row in `rows`: top of the bias-free ranking, deduped by game. */
-export function pickBest(rows: TargetRow[], target: number): TargetRow | null {
-  const sorted = [...rows].sort((a, b) => rankDesc(a, b, target));
-  const seen = new Set<string>();
-  for (const r of sorted) {
-    if (seen.has(r.gameId)) continue;
-    seen.add(r.gameId);
-    return r;
-  }
-  return null;
-}
-
-export type PerLegResult = {
-  pick: TargetRow | null;
-  window: LegWindow;
-  stepIndex: number;
+export interface TargetingResult {
+  unchanged?: boolean;
+  instruction: OddsInstruction;
+  picks: SelectedPick[];
+  totalOdds: number;
+  reachable: boolean;
+  widenedNotice?: string;
   message?: string;
-};
+}
 
 /**
- * Per-leg targeting: take picks whose odds sit inside the window around the
- * target. If none, widen the window through the tolerance steps and report
- * it. Never returns a different, safer slip silently.
+ * Parses natural-language odds target requests into a structured instruction.
+ * Supports:
+ * - Total accumulator target: "20 odds", "target 20", "build a 50x slip", "5 games 20 odds"
+ * - Per-leg target: "a 2.0 game", "a 2 odds game", "3 games at 1.5", "around 1.5", "pick a 1.5"
+ * - Odds range: "1.4 to 1.6", "between 1.4 and 1.6"
  */
-export function selectPerLeg(rows: TargetRow[], target: number): PerLegResult {
-  const steps = TARGETING.legToleranceSteps;
-  for (let i = 0; i < steps.length; i++) {
-    const w = windowAround(target, widenMultiplier(steps.slice(0, i + 1)));
-    const inW = rows.filter((r) => inWindow(r, w));
-    if (inW.length > 0) {
-      const pick = pickBest(inW, target);
+export function parseOddsInstruction(input: string, defaultCount: number = 5): OddsInstruction {
+  const text = (input || '').toLowerCase().trim();
+  if (!text) return { kind: 'none' };
+
+  const countMatch = text.match(/\b(\d{1,2})\s*(?:games?|legs?|picks?|matches?)\b/);
+  const explicitCount = countMatch ? Math.max(1, Math.min(50, parseInt(countMatch[1], 10))) : undefined;
+
+  // 1. Range: "between 1.4 and 1.6", "1.4 to 1.6", "1.40 - 1.60"
+  const rangeMatch =
+    text.match(/(?:between\s+)?(\d+(?:\.\d+)?)\s*(?:to|and|-)\s*(\d+(?:\.\d+)?)/i);
+  if (rangeMatch) {
+    const a = parseFloat(rangeMatch[1]);
+    const b = parseFloat(rangeMatch[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && a >= 1.01 && b >= a) {
       return {
-        pick,
-        window: w,
-        stepIndex: i,
-        message:
-          i > 0 ? `nothing within ${fmt(target)} ± ${Math.round(steps[i] * 100)}%; using ${fmt(pick!.odds)}` : undefined,
+        kind: 'range',
+        minOdd: a,
+        maxOdd: b,
+        count: explicitCount ?? defaultCount,
       };
     }
   }
 
-  // Widened even past the last step: report the closest pick instead.
-  const sorted = [...rows].sort((a, b) => Math.abs(Math.log(a.odds / target)) - Math.abs(Math.log(b.odds / target)));
-  const best = sorted[0];
-  const w = windowAround(target, widenMultiplier(steps));
-  return {
-    pick: best,
-    window: w,
-    stepIndex: steps.length,
-    message: `no pick within ${fmt(w.min)}–${fmt(w.max)}; closest is ${best ? fmt(best.odds) : 'none'}`,
-  };
-}
+  // 2. Per-leg phrases: "a 2.0 game", "a 2 odds game", "3 games around 1.5", "pick a 1.5", "around 1.8"
+  const perLegMatch =
+    text.match(/\b(?:a|an|pick\s+a|around|approx(?:imately)?|about|at|@)\s*(\d+(?:\.\d+)?)\s*(?:odds?\s+game|odds?\s+pick|odd\b|odds\b|game|pick)?\b/i) ||
+    text.match(/\b(\d+(?:\.\d+)?)\s*(?:odds?\s+game|per\s+leg|each)\b/i);
 
-/** Per-leg pick inside an explicit [min, max] window (range instruction). */
-export function selectPerLegWindow(rows: TargetRow[], min: number, max: number): PerLegResult {
-  const sorted = [...rows].filter((r) => r.odds >= min - EPS && r.odds <= max + EPS);
-  return { pick: pickBest(sorted, (min + max) / 2), window: { min, max }, stepIndex: -1 };
-}
-
-/**
- * Leg count for a total target: use the user's N when given, else the first
- * N in `defaultLegRange` whose per-leg average `target^(1/N)` falls in
- * `preferredLegOdds`, else the N whose average is closest to that range.
- */
-export function legsForTarget(target: number, userN?: number): number {
-  if (userN !== undefined && Number.isFinite(userN) && userN >= 1) {
-    return Math.min(Math.floor(userN), ACCUMULATOR.maxLegs);
-  }
-  const [lo, hi] = TARGETING.defaultLegRange;
-  let best = lo;
-  let bestDist = Infinity;
-  for (let n = lo; n <= hi; n++) {
-    const avg = target ** (1 / n);
-    const [pLo, pHi] = TARGETING.preferredLegOdds;
-    if (avg >= pLo && avg <= pHi) return n;
-    const dist = Math.min(avg - pLo, pHi - avg);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = n;
+  if (perLegMatch) {
+    const targetOdd = parseFloat(perLegMatch[1]);
+    if (Number.isFinite(targetOdd) && targetOdd >= 1.05 && targetOdd <= 25) {
+      const count = explicitCount ?? (/(\ba\b|\bpick a\b|\b1\s+game\b)/.test(text) ? 1 : defaultCount);
+      return {
+        kind: 'per_leg',
+        targetOdd,
+        count,
+      };
     }
   }
-  return best;
+
+  // 3. Total accumulator target: "20 odds", "target 20", "total 25x", "15x slip"
+  const totalMatch =
+    text.match(/\b(?:target(?:\s+total)?|total(?:\s+odds)?)\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*x?\b/i) ||
+    text.match(/\b(\d+(?:\.\d+)?)\s*(?:odds|x)\b/i);
+
+  if (totalMatch) {
+    const targetTotal = parseFloat(totalMatch[1]);
+    if (Number.isFinite(targetTotal) && targetTotal >= 1.1) {
+      // Single "1.5 odds" without "game" below 3.0 could still be per-leg if count was given as games
+      if (explicitCount && targetTotal <= 3.0 && !text.includes('total')) {
+        return {
+          kind: 'per_leg',
+          targetOdd: targetTotal,
+          count: explicitCount,
+        };
+      }
+      return {
+        kind: 'total',
+        targetTotal,
+        count: explicitCount,
+      };
+    }
+  }
+
+  return { kind: 'none' };
 }
 
-const BEAM_WIDTH = 10;
+function compareCandidatesNoImpliedBias(
+  a: TargetingCandidate,
+  b: TargetingCandidate,
+  targetOdd?: number
+): number {
+  // Primary: strategy/scorecard fitScore
+  const fitDiff = b.fitScore - a.fitScore;
+  if (Math.abs(fitDiff) > 1e-4) return fitDiff;
 
-function product(set: TargetRow[]): number {
-  return set.reduce((a, r) => a * r.odds, 1);
+  // Closeness to requested target price if applicable
+  if (targetOdd !== undefined) {
+    const distDiff = Math.abs(a.pick.odd - targetOdd) - Math.abs(b.pick.odd - targetOdd);
+    if (Math.abs(distDiff) > 1e-4) return distDiff;
+  }
+
+  // Tie-break 1: criteria coverage
+  const covDiff = (b.criteriaCoverage ?? 0) - (a.criteriaCoverage ?? 0);
+  if (covDiff !== 0) return covDiff;
+
+  // Tie-break 2: disparity gap (model above market = negative gapPts ranks first)
+  const gapA = a.gapPts == null ? Infinity : a.gapPts;
+  const gapB = b.gapPts == null ? Infinity : b.gapPts;
+  if (gapA !== gapB) return gapA - gapB;
+
+  // Tie-break 3: league priority
+  return (a.leaguePriority ?? 99) - (b.leaguePriority ?? 99);
+}
+
+function productOdds(picks: SelectedPick[]): number {
+  if (picks.length === 0) return 1;
+  return Math.round(picks.reduce((acc, p) => acc * p.odd, 1) * 100) / 100;
+}
+
+function chooseLegCountForTarget(targetTotal: number, maxAvailableGames: number): number {
+  const [minN, maxN] = PROVISIONAL_CRITERIA.targeting.defaultLegRange;
+  const [prefLow, prefHigh] = PROVISIONAL_CRITERIA.targeting.preferredLegOdds;
+  const prefMid = (prefLow + prefHigh) / 2;
+
+  let bestN = Math.min(Math.max(1, minN), Math.max(1, maxAvailableGames));
+  let bestScore = Infinity;
+
+  const upper = Math.min(maxN, Math.max(1, maxAvailableGames));
+  for (let n = 1; n <= upper; n++) {
+    const geo = Math.pow(targetTotal, 1 / n);
+    const inside = geo >= prefLow && geo <= prefHigh;
+    const dist = Math.abs(geo - prefMid) + (inside ? 0 : 2) + (n < minN ? 0.5 : 0);
+    if (dist < bestScore) {
+      bestScore = dist;
+      bestN = n;
+    }
+  }
+  return bestN;
 }
 
 /**
- * One-bookmaker beam search over the top candidates by (bias-free) fit score,
- * keeping the running product within tolerance of the target. One pick per
- * game. Followed by a one-leg swap to close the gap.
+ * Selects picks strictly matching an OddsInstruction across all sports.
+ * Never ranks by implied probability.
  */
-function beamSearchBookmaker(rows: TargetRow[], target: number, n: number): TargetRow[] | null {
-  // Union of the top by fit and the top by odds for beam diversity.
-  const sorted = [...rows].sort((a, b) => rankDesc(a, b, target));
-  const byOdds = [...rows].sort((a, b) => b.odds - a.odds);
-  const pool = [
-    ...new Map([
-      ...sorted.slice(0, BEAM_WIDTH + 2).map((r) => [r.id, r] as const),
-      ...byOdds.slice(0, BEAM_WIDTH + 2).map((r) => [r.id, r] as const),
-    ]).values(),
+export function selectTargetedPicks(
+  candidates: TargetingCandidate[],
+  instruction: OddsInstruction,
+  options: {
+    lockedAnchors?: SelectedPick[];
+    excludeGameIds?: Set<string>;
+  } = {}
+): TargetingResult {
+  if (instruction.kind === 'none') {
+    return {
+      unchanged: true,
+      instruction,
+      picks: [],
+      totalOdds: 1,
+      reachable: true,
+    };
+  }
+
+  const excluded = new Set(options.excludeGameIds || []);
+  for (const anchor of options.lockedAnchors || []) {
+    excluded.add(anchor.gameId);
+  }
+  const usable = candidates.filter((c) => c.pick.odd >= 1.01 && !excluded.has(c.pick.gameId));
+
+  if (usable.length === 0) {
+    const locked = options.lockedAnchors || [];
+    return {
+      instruction,
+      picks: locked,
+      totalOdds: productOdds(locked),
+      reachable: false,
+      message: 'No eligible picks available to reach target odds.',
+    };
+  }
+
+  // --- Per-leg or Range ---
+  if (instruction.kind === 'per_leg' || instruction.kind === 'range') {
+    const targetMid =
+      instruction.kind === 'per_leg'
+        ? instruction.targetOdd
+        : (instruction.minOdd + instruction.maxOdd) / 2;
+    const steps = PROVISIONAL_CRITERIA.targeting.legToleranceSteps;
+    const desiredCount = Math.max(1, Math.min(50, instruction.count));
+
+    let chosenPool: TargetingCandidate[] = [];
+    let usedStep: number | null = null;
+
+    if (instruction.kind === 'range') {
+      const exactMatches = usable.filter(
+        (c) => c.pick.odd >= instruction.minOdd && c.pick.odd <= instruction.maxOdd
+      );
+      if (exactMatches.length > 0) {
+        chosenPool = exactMatches;
+        usedStep = 0;
+      }
+    }
+
+    if (chosenPool.length === 0) {
+      for (const tol of steps) {
+        const low =
+          instruction.kind === 'range'
+            ? instruction.minOdd * (1 - tol)
+            : instruction.targetOdd * (1 - tol);
+        const high =
+          instruction.kind === 'range'
+            ? instruction.maxOdd * (1 + tol)
+            : instruction.targetOdd * (1 + tol);
+        const inWindow = usable.filter((c) => c.pick.odd >= low && c.pick.odd <= high);
+        if (inWindow.length > 0) {
+          chosenPool = inWindow;
+          usedStep = tol;
+          break;
+        }
+      }
+    }
+
+    let widenedNotice: string | undefined;
+    if (chosenPool.length === 0) {
+      // Fall back to closest available price across the pool
+      chosenPool = [...usable].sort(
+        (a, b) => Math.abs(a.pick.odd - targetMid) - Math.abs(b.pick.odd - targetMid)
+      );
+      widenedNotice = `Nothing within ${targetMid.toFixed(2)} +/- 30%; showing ${chosenPool[0].pick.odd.toFixed(2)}.`;
+    } else {
+      chosenPool.sort((a, b) => compareCandidatesNoImpliedBias(a, b, targetMid));
+      if (usedStep && usedStep > steps[0]) {
+        widenedNotice = `Nothing within ${targetMid.toFixed(2)} +/- ${Math.round(steps[0] * 100)}%; showing ${chosenPool[0].pick.odd.toFixed(2)}.`;
+      }
+    }
+
+    const picked: SelectedPick[] = [];
+    const seenGames = new Set<string>();
+    for (const c of chosenPool) {
+      if (picked.length >= desiredCount) break;
+      if (seenGames.has(c.pick.gameId)) continue;
+      seenGames.add(c.pick.gameId);
+      picked.push(c.pick);
+    }
+
+    return {
+      instruction,
+      picks: picked,
+      totalOdds: productOdds(picked),
+      reachable: picked.length > 0 && usedStep !== null,
+      widenedNotice,
+      message: widenedNotice,
+    };
+  }
+
+  // --- Total accumulator target ---
+  const targetT = instruction.targetTotal;
+  const tol = PROVISIONAL_CRITERIA.targeting.totalTolerance;
+  const locked = options.lockedAnchors || [];
+  const anchorProduct = locked.reduce((acc, p) => acc * p.odd, 1);
+
+  // Deduplicate to top candidate per game (or top 2 diverse odd options per game) for search diversity
+  const byGame = new Map<string, TargetingCandidate[]>();
+  for (const c of usable) {
+    const arr = byGame.get(c.pick.gameId) || [];
+    arr.push(c);
+    byGame.set(c.pick.gameId, arr);
+  }
+  const uniqueGameCount = byGame.size;
+
+  const targetTotalN = instruction.count
+    ? Math.max(locked.length + 1, Math.min(PROVISIONAL_CRITERIA.targeting.maxLegsCap, instruction.count))
+    : Math.max(
+        locked.length + 1,
+        Math.min(
+          PROVISIONAL_CRITERIA.targeting.defaultLegRange[1],
+          chooseLegCountForTarget(targetT, locked.length + uniqueGameCount)
+        )
+      );
+  const additionalNeeded = Math.max(1, targetTotalN - locked.length);
+
+  // Rank distinct candidates globally without implied probability bias
+  const orderedCandidates = [...usable].sort((a, b) => compareCandidatesNoImpliedBias(a, b));
+  const searchPool = orderedCandidates.slice(0, 120);
+
+  const idealPerLeg = Math.pow(Math.max(1.01, targetT / anchorProduct), 1 / additionalNeeded);
+
+  interface BeamNode {
+    picks: TargetingCandidate[];
+    usedGames: Set<string>;
+    prod: number;
+    fitSum: number;
+    score: number;
+  }
+
+  const evalNodeScore = (prod: number, legCount: number, fitSum: number): number => {
+    const relErr = Math.abs(prod - targetT) / targetT;
+    const avgFit = legCount > 0 ? fitSum / legCount : 0;
+    return relErr * 10 - avgFit * 0.25;
+  };
+
+  let beam: BeamNode[] = [
+    {
+      picks: [],
+      usedGames: new Set(),
+      prod: anchorProduct,
+      fitSum: 0,
+      score: evalNodeScore(anchorProduct, 0, 0),
+    },
   ];
 
-  type Beam = { set: TargetRow[]; p: number };
-  let beam: Beam[] = [{ set: [], p: 1 }];
+  const BEAM_WIDTH = 40;
+  const maxSteps = Math.min(additionalNeeded, uniqueGameCount);
 
-  for (let i = 0; i < n && beam.length > 0; i++) {
-    const left = n - i - 1;
-    const next: Beam[] = [];
-    for (const cur of beam) {
-      for (const r of pool) {
-        if (cur.set.some((p) => p.gameId === r.gameId)) continue;
-        const p = cur.p * r.odds;
-        // Skip only when we can no longer plausibly approach the target.
-        if (p * Math.pow(TARGETING.preferredLegOdds[0], left) > target * (1 + TARGETING.totalTolerance + 0.25)) continue;
-        next.push({ set: [...cur.set, r], p });
+  for (let step = 0; step < maxSteps; step++) {
+    const remainingSteps = maxSteps - step - 1;
+    const nextBeam: BeamNode[] = [];
+
+    for (const node of beam) {
+      const neededAvgRemaining =
+        remainingSteps > 0 ? Math.pow(Math.max(1.01, targetT / node.prod), 1 / (remainingSteps + 1)) : targetT / node.prod;
+
+      // Consider top 18 candidates sorted by closeness to neededAvgRemaining blended with fit
+      const rankedNext = searchPool
+        .filter((c) => !node.usedGames.has(c.pick.gameId))
+        .sort((a, b) => {
+          const da = Math.abs(Math.log(a.pick.odd) - Math.log(neededAvgRemaining)) - a.fitScore * 0.15;
+          const db = Math.abs(Math.log(b.pick.odd) - Math.log(neededAvgRemaining)) - b.fitScore * 0.15;
+          return da - db;
+        })
+        .slice(0, 18);
+
+      for (const cand of rankedNext) {
+        const newProd = node.prod * cand.pick.odd;
+        if (newProd > targetT * 1.45 && cand.pick.odd > idealPerLeg * 1.5) continue;
+        const nextGames = new Set(node.usedGames);
+        nextGames.add(cand.pick.gameId);
+        const nextPicks = [...node.picks, cand];
+        const nextFitSum = node.fitSum + cand.fitScore;
+        nextBeam.push({
+          picks: nextPicks,
+          usedGames: nextGames,
+          prod: newProd,
+          fitSum: nextFitSum,
+          score: evalNodeScore(newProd, nextPicks.length, nextFitSum),
+        });
       }
     }
-    if (next.length === 0) break;
-    const gap = (set: TargetRow[], p: number) => {
-      const g = Math.abs(Math.log(p / target));
-      const last = set[set.length - 1];
-      return g || (last ? rankDesc(last, set[0], target) : 0) || 0;
+
+    if (nextBeam.length === 0) break;
+    nextBeam.sort((a, b) => a.score - b.score);
+    beam = nextBeam.slice(0, BEAM_WIDTH);
+  }
+
+  let bestNode = beam[0];
+
+  // One-leg swap pass to tighten accuracy within +/- 5%
+  if (bestNode && bestNode.picks.length > 0) {
+    let bestErr = Math.abs(bestNode.prod - targetT) / targetT;
+    let improved = [...bestNode.picks];
+    let improvedProd = bestNode.prod;
+
+    for (let i = 0; i < improved.length; i++) {
+      const baseProd = improvedProd / improved[i].pick.odd;
+      const usedOther = new Set(improved.filter((_, idx) => idx !== i).map((c) => c.pick.gameId));
+      for (const cand of searchPool) {
+        if (usedOther.has(cand.pick.gameId)) continue;
+        const testProd = baseProd * cand.pick.odd;
+        const err = Math.abs(testProd - targetT) / targetT;
+        if (err < bestErr - 1e-4) {
+          bestErr = err;
+          improved[i] = cand;
+          improvedProd = testProd;
+        }
+      }
+    }
+
+    bestNode = {
+      ...bestNode,
+      picks: improved,
+      prod: improvedProd,
     };
-    next.sort((a, b) => (Math.abs(Math.log(a.p / target)) - Math.abs(Math.log(b.p / target))) || gap(a.set, a.p) - gap(b.set, b.p));
-    beam = next.slice(0, BEAM_WIDTH);
   }
 
-  if (beam.length === 0) return null;
+  let finalPicks = [...locked, ...bestNode.picks.map((c) => c.pick)];
+  let finalTotal = productOdds(finalPicks);
+  let withinTol = Math.abs(finalTotal - targetT) / targetT <= tol;
 
-  let best = beam[0];
-  for (const cur of beam) {
-    if (Math.abs(Math.log(cur.p / target)) < Math.abs(Math.log(best.p / target))) best = cur;
-  }
+  // If still short and user didn't freeze leg count, try adding extra legs up to maxAllowed (defaultLegRange[1] = 12)
+  if (!withinTol && !instruction.count) {
+    const maxExtraLegs = Math.min(PROVISIONAL_CRITERIA.targeting.defaultLegRange[1], locked.length + uniqueGameCount);
+    const usedIds = new Set(finalPicks.map((p) => p.gameId));
 
-  // One-leg swap to close the gap.
-  for (const leg of best.set) {
-    for (const r of pool) {
-      if (best.set.some((p) => p.id === leg.id)) continue;
-      const without = best.p / leg.odds;
-      const next = without * r.odds;
-      if (Math.abs(Math.log(next / target)) < Math.abs(Math.log(best.p / target))) {
-        best = { set: best.set.map((p) => (p.id === leg.id ? r : p)), p: next };
+    if (finalTotal < targetT * (1 - tol)) {
+      const highOddsPool = [...searchPool]
+        .filter((c) => !usedIds.has(c.pick.gameId))
+        .sort((a, b) => b.pick.odd - a.pick.odd || compareCandidatesNoImpliedBias(a, b));
+
+      for (const cand of highOddsPool) {
+        if (finalPicks.length >= maxExtraLegs) break;
+        if (usedIds.has(cand.pick.gameId)) continue;
+        finalPicks.push(cand.pick);
+        usedIds.add(cand.pick.gameId);
+        finalTotal = productOdds(finalPicks);
+        if (Math.abs(finalTotal - targetT) / targetT <= tol) {
+          withinTol = true;
+          break;
+        }
+        if (finalTotal > targetT * (1 + tol)) {
+          break;
+        }
       }
     }
   }
 
-  return best.set;
-}
+  finalTotal = productOdds(finalPicks);
+  withinTol = Math.abs(finalTotal - targetT) / targetT <= tol;
 
-/** Beam search restricted to one bookmaker per slip. */
-function beamSearch(rows: TargetRow[], target: number, n: number): TargetRow[] | null {
-  const bookmakers = [...new Set(rows.map((r) => r.bookmaker))];
-  let best: TargetRow[] | null = null;
-  for (const bm of bookmakers) {
-    const r = beamSearchBookmaker(rows.filter((x) => x.bookmaker === bm), target, n);
-    if (!r) continue;
-    if (!best || Math.abs(Math.log(product(r) / target)) < Math.abs(Math.log(product(best) / target))) best = r;
-  }
-  return best;
-}
-
-export type TargetSlipResult = {
-  picks: TargetRow[];
-  achieved: number;
-  gap: number;
-  /** Chosen or user-supplied leg count. */
-  legs: number;
-  /** True when |achieved - target| / target <= totalTolerance. */
-  reached: boolean;
-  message?: string;
-  /** True when the slip is the closest reachable, not a target match. */
-  unreachable?: boolean;
-};
-
-/**
- * Total-odds targeting: build a slip whose total is within
- * `TARGETING.totalTolerance` of the target, using a leg count in
- * `preferredLegOdds` (or the user's). Unreachable targets return the closest
- * slip with a plain message — never a safer slip silently.
- */
-export function targetSlip(rows: TargetRow[], target: number, opts: { legs?: number } = {}): TargetSlipResult {
-  const n = legsForTarget(target, opts.legs);
-  const beam = beamSearch(rows, target, n);
-
-  if (!beam || beam.length === 0) {
-    // Closest reachable slip: top picks by bias-free ranking, one per game.
-    const sorted = [...rows].sort(rankDesc);
-    const seen = new Set<string>();
-    const picks: TargetRow[] = [];
-    for (const r of sorted) {
-      if (picks.length >= n || picks.length >= ACCUMULATOR.maxLegs) break;
-      if (seen.has(r.gameId)) continue;
-      seen.add(r.gameId);
-      picks.push(r);
-    }
-    if (picks.length === 0) {
-      return { picks: [], achieved: 1, gap: 1 - target, legs: 0, reached: false, unreachable: true, message: 'No qualifying picks available.' };
-    }
-    const achieved = product(picks);
-    const message = `The best reachable total with the current pool is ${fmt(achieved)} using ${picks.length} legs.`;
-    return { picks, achieved, gap: achieved / target - 1, legs: picks.length, reached: false, unreachable: true, message };
-  }
-
-  const achieved = product(beam);
-  const reached = Math.abs(achieved - target) / target <= TARGETING.totalTolerance;
-  const message =
-    !reached ? `The best reachable total with the current pool is ${fmt(achieved)} using ${beam.length} legs.` : undefined;
-  return { picks: beam, achieved, gap: achieved / target - 1, legs: beam.length, reached, message };
-}
-
-/**
- * Combined entry point: per-leg target, explicit [min, max] range, or total
- * target. `kind` tells the caller which mode applied.
- */
-export function targetOdds(
-  rows: TargetRow[],
-  target: number,
-  opts: { min?: number; max?: number; legs?: number } = {},
-): TargetSlipResult & { kind: 'per_leg' | 'total'; window?: LegWindow } {
-  if (opts.min !== undefined && opts.max !== undefined) {
-    const r = selectPerLegWindow(rows, opts.min, opts.max);
-    const picks = r.pick ? [r.pick] : [];
-    return {
-      kind: 'per_leg',
-      window: r.window,
-      picks,
-      achieved: picks.length > 0 ? product(picks) : 1,
-      gap: 0,
-      legs: picks.length,
-      reached: picks.length > 0,
-      message: r.message,
-    };
-  }
-  return { kind: 'total', ...targetSlip(rows, target, opts) };
-}
-
-/** Range targeting: one pick inside [min, max], best by bias-free fit. */
-export function targetSlipRange(rows: TargetRow[], min: number, max: number): { picks: TargetRow[]; achieved: number; legs: number; message?: string } {
-  const r = selectPerLegWindow(rows, min, max);
-  const picks = r.pick ? [r.pick] : [];
-  return { picks, achieved: picks.length > 0 ? picks[0].odds : 1, legs: picks.length, message: r.message };
+  return {
+    instruction,
+    picks: finalPicks,
+    totalOdds: finalTotal,
+    reachable: withinTol,
+    message: withinTol
+      ? undefined
+      : `Best reachable total is ${finalTotal} using ${finalPicks.length} legs.`,
+  };
 }
