@@ -28,7 +28,7 @@ const publicFeed: SavedSlip[] = [];
 let clock = 0;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const usePg = () => Boolean(process.env.DATABASE_URL);
+const hasPg = () => Boolean(process.env.DATABASE_URL);
 
 /**
  * Lists saved slips for an authenticated user (sync memory store).
@@ -201,7 +201,7 @@ function rowToSavedSlip(row: PgSlipRow): SavedSlip {
 /** Async Postgres-backed saved slips list (strict RLS via `queryAsUser`), with memory fallback. */
 export async function listSavedSlipsDb(userId: string | null): Promise<SavedSlip[]> {
   if (!userId) return [];
-  if (!usePg()) return listSavedSlips(userId);
+  if (!hasPg()) return listSavedSlips(userId);
   const r = await queryAsUser<PgSlipRow>(
     userId,
     `SELECT id, user_id, name, destination, selections, total_odds, combined_implied,
@@ -224,7 +224,7 @@ export async function saveSlipDb(input: {
   totalOdds: number;
   combinedImplied: number | null;
 }): Promise<SavedSlip> {
-  if (!input.userId || !usePg()) {
+  if (!input.userId || !hasPg()) {
     return saveSlip(input);
   }
   const slipName = input.name.trim() || defaultSlipName();
@@ -271,7 +271,7 @@ export async function saveSlipDb(input: {
 
 export async function deleteSavedSlipDb(userId: string | null, id: string): Promise<boolean> {
   if (!userId) return false;
-  if (!usePg()) return deleteSavedSlip(userId, id);
+  if (!hasPg()) return deleteSavedSlip(userId, id);
   if (!UUID_RE.test(id)) return false;
   const r = await queryAsUser(
     userId,
@@ -287,7 +287,7 @@ export async function shareSlipDb(
   note?: string,
 ): Promise<SavedSlip | null> {
   if (!userId) return null;
-  if (!usePg()) return shareSlip(userId, id, note);
+  if (!hasPg()) return shareSlip(userId, id, note);
   if (!UUID_RE.test(id)) return null;
   const cleanNote = note?.trim() || null;
   const r = await queryAsUser<PgSlipRow>(
@@ -304,7 +304,7 @@ export async function shareSlipDb(
 
 export async function unshareSlipDb(userId: string | null, id: string): Promise<boolean> {
   if (!userId) return false;
-  if (!usePg()) return unshareSlip(userId, id);
+  if (!hasPg()) return unshareSlip(userId, id);
   if (!UUID_RE.test(id)) return false;
   const r = await queryAsUser(
     userId,
@@ -315,7 +315,7 @@ export async function unshareSlipDb(userId: string | null, id: string): Promise<
 }
 
 export async function listCommunitySlipsDb(userId: string, limit = 50): Promise<SavedSlip[]> {
-  if (!usePg()) return listCommunitySlips(limit);
+  if (!hasPg()) return listCommunitySlips(limit);
   const r = await queryAsUser<PgSlipRow>(
     userId,
     `SELECT id, user_id, name, destination, selections, total_odds, combined_implied,
