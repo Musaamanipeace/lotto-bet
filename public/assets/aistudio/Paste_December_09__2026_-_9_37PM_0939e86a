@@ -1,0 +1,918 @@
+21:01:14.749 Running build in Washington, D.C., USA (East) – iad1
+21:01:14.750 Build machine configuration: 2 cores, 8 GB
+21:01:14.804 Cloning github.com/Musaamanipeace/lotto-bet (Branch: main, Commit: aa5fb31)
+21:01:14.904 Previous build caches not available.
+21:01:15.337 Cloning completed: 532.000ms
+21:01:16.347 Running "vercel build"
+21:01:16.358 Vercel CLI 68.9.0
+21:01:16.706 Installing dependencies...
+21:01:17.291 npm warn Unknown env config "cache-dir". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+21:01:37.454 npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+21:01:37.909 npm warn deprecated rimraf@3.0.2: Rimraf versions prior to v4 are no longer supported
+21:01:38.968 npm warn deprecated @humanwhocodes/config-array@0.13.0: Use @eslint/config-array instead
+21:01:39.032 npm warn deprecated @humanwhocodes/object-schema@2.0.3: Use @eslint/object-schema instead
+21:01:39.265 npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+21:01:39.422 npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+21:01:39.889 npm warn deprecated glob@10.3.10: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+21:01:41.091 npm warn deprecated eslint@8.57.1: This version is no longer supported. Please see https://eslint.org/version-support for other options.
+21:01:45.411 npm warn deprecated next@14.2.24: This version has a security vulnerability. Please upgrade to a patched version. See https://nextjs.org/blog/security-update-2025-12-11 for more details.
+21:01:45.731 
+21:01:45.731 added 444 packages in 29s
+21:01:45.732 
+21:01:45.732 163 packages are looking for funding
+21:01:45.732   run `npm fund` for details
+21:01:45.733 npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts:
+21:01:45.733 npm warn install-scripts   @google/genai@2.32.0 (preinstall: echo 'preinstall: no-op')
+21:01:45.733 npm warn install-scripts   protobufjs@7.6.6 (postinstall: node scripts/postinstall)
+21:01:45.733 npm warn install-scripts
+21:01:45.734 npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+21:01:45.759 Detected Next.js version: 14.2.24
+21:01:45.766 Running "npm run build"
+21:01:45.887 npm warn Unknown env config "cache-dir". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+21:01:45.909 
+21:01:45.910 > slip-generator@1.0.0 build
+21:01:45.910 > next build
+21:01:45.910 
+21:01:46.457 Attention: Next.js now collects completely anonymous telemetry regarding usage.
+21:01:46.458 This information is used to shape Next.js' roadmap and prioritize features.
+21:01:46.458 You can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:
+21:01:46.458 https://nextjs.org/telemetry
+21:01:46.458 
+21:01:46.511   ▲ Next.js 14.2.24
+21:01:46.511 
+21:01:46.534    Creating an optimized production build ...
+21:01:53.526  ⚠ Compiled with warnings
+21:01:53.527 
+21:01:53.527 ./app/ai-picks/page.tsx
+21:01:53.528 Attempted import error: 'applyFilterState' is not exported from '@/lib/filter-state.ts' (imported as 'applyFilterState').
+21:01:53.529 
+21:01:53.529 Import trace for requested module:
+21:01:53.529 ./app/ai-picks/page.tsx
+21:01:53.529 
+21:01:53.529 ./app/components/data-status.tsx
+21:01:53.530 Attempted import error: 'DATA_STATE_HELP' is not exported from '@/lib/data-state.ts' (imported as 'DATA_STATE_HELP').
+21:01:53.530 
+21:01:53.530 Import trace for requested module:
+21:01:53.530 ./app/components/data-status.tsx
+21:01:53.531 ./app/ai-picks/page.tsx
+21:01:53.531 
+21:01:53.533 ./app/components/data-status.tsx
+21:01:53.533 Attempted import error: 'DATA_STATE_LABEL' is not exported from '@/lib/data-state.ts' (imported as 'DATA_STATE_LABEL').
+21:01:53.533 
+21:01:53.533 Import trace for requested module:
+21:01:53.533 ./app/components/data-status.tsx
+21:01:53.534 ./app/ai-picks/page.tsx
+21:01:53.534 
+21:01:53.534 ./app/components/data-status.tsx
+21:01:53.534 Attempted import error: 'MISSING_STATES' is not exported from '@/lib/data-state.ts' (imported as 'MISSING_STATES').
+21:01:53.534 
+21:01:53.534 Import trace for requested module:
+21:01:53.534 ./app/components/data-status.tsx
+21:01:53.535 ./app/ai-picks/page.tsx
+21:01:53.535 
+21:01:53.535 ./app/components/data-status.tsx
+21:01:53.535 Attempted import error: 'MISSING_STATES' is not exported from '@/lib/data-state.ts' (imported as 'MISSING_STATES').
+21:01:53.535 
+21:01:53.535 Import trace for requested module:
+21:01:53.535 ./app/components/data-status.tsx
+21:01:53.535 ./app/ai-picks/page.tsx
+21:01:53.535 
+21:01:53.535 ./app/components/data-status.tsx
+21:01:53.535 Attempted import error: 'DATA_STATE_LABEL' is not exported from '@/lib/data-state.ts' (imported as 'DATA_STATE_LABEL').
+21:01:53.535 
+21:01:53.535 Import trace for requested module:
+21:01:53.535 ./app/components/data-status.tsx
+21:01:53.535 ./app/ai-picks/page.tsx
+21:01:53.535 
+21:01:53.535 ./app/components/filter-context.tsx
+21:01:53.535 Attempted import error: 'createDefaultFilterState' is not exported from '@/lib/filter-state.ts' (imported as 'createDefaultFilterState').
+21:01:53.535 
+21:01:53.535 Import trace for requested module:
+21:01:53.535 ./app/components/filter-context.tsx
+21:01:53.536 ./app/chat/page.tsx
+21:01:53.536 
+21:01:53.537 ./app/components/filter-context.tsx
+21:01:53.538 Attempted import error: 'createDefaultFilterState' is not exported from '@/lib/filter-state.ts' (imported as 'createDefaultFilterState').
+21:01:53.538 
+21:01:53.538 Import trace for requested module:
+21:01:53.538 ./app/components/filter-context.tsx
+21:01:53.538 ./app/chat/page.tsx
+21:01:53.538 
+21:01:53.538 ./app/components/market-filters.tsx
+21:01:53.538 Attempted import error: 'normalizeCardsState' is not exported from '@/lib/filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.539 
+21:01:53.539 Import trace for requested module:
+21:01:53.539 ./app/components/market-filters.tsx
+21:01:53.539 ./app/components/top-bar.tsx
+21:01:53.539 
+21:01:53.539 ./src/lib/ai-picks.ts
+21:01:53.539 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.539 
+21:01:53.539 Import trace for requested module:
+21:01:53.539 ./src/lib/ai-picks.ts
+21:01:53.539 ./src/lib/template-ai.ts
+21:01:53.539 ./app/components/builder.tsx
+21:01:53.539 
+21:01:53.539 ./src/lib/ai-picks.ts
+21:01:53.539 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.539 
+21:01:53.539 Import trace for requested module:
+21:01:53.539 ./src/lib/ai-picks.ts
+21:01:53.540 ./src/lib/template-ai.ts
+21:01:53.540 ./app/components/builder.tsx
+21:01:53.540 
+21:01:53.540 ./src/lib/ai-picks.ts
+21:01:53.540 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.540 
+21:01:53.540 Import trace for requested module:
+21:01:53.540 ./src/lib/ai-picks.ts
+21:01:53.540 ./src/lib/template-ai.ts
+21:01:53.540 ./app/components/builder.tsx
+21:01:53.540 
+21:01:53.540 ./src/lib/ai-picks.ts
+21:01:53.540 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.540 
+21:01:53.540 Import trace for requested module:
+21:01:53.540 ./src/lib/ai-picks.ts
+21:01:53.540 ./src/lib/template-ai.ts
+21:01:53.540 ./app/components/builder.tsx
+21:01:53.540 
+21:01:53.540 ./src/lib/ai-picks.ts
+21:01:53.540 Attempted import error: 'FIT_SCORE_WEIGHTS' is not exported from './criteria.ts' (imported as 'FIT_SCORE_WEIGHTS').
+21:01:53.540 
+21:01:53.540 Import trace for requested module:
+21:01:53.540 ./src/lib/ai-picks.ts
+21:01:53.540 ./src/lib/template-ai.ts
+21:01:53.540 ./app/components/builder.tsx
+21:01:53.540 
+21:01:53.541 ./src/lib/ai-picks.ts
+21:01:53.541 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.541 
+21:01:53.541 Import trace for requested module:
+21:01:53.541 ./src/lib/ai-picks.ts
+21:01:53.541 ./src/lib/template-ai.ts
+21:01:53.541 ./app/components/builder.tsx
+21:01:53.541 
+21:01:53.541 ./src/lib/ai-picks.ts
+21:01:53.541 Attempted import error: 'FIT_SCORE_WEIGHTS' is not exported from './criteria.ts' (imported as 'FIT_SCORE_WEIGHTS').
+21:01:53.541 
+21:01:53.541 Import trace for requested module:
+21:01:53.541 ./src/lib/ai-picks.ts
+21:01:53.541 ./src/lib/template-ai.ts
+21:01:53.541 ./app/components/builder.tsx
+21:01:53.541 
+21:01:53.541 ./src/lib/ai-picks.ts
+21:01:53.541 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.541 
+21:01:53.541 Import trace for requested module:
+21:01:53.541 ./src/lib/ai-picks.ts
+21:01:53.541 ./src/lib/template-ai.ts
+21:01:53.542 ./app/components/builder.tsx
+21:01:53.542 
+21:01:53.542 ./src/lib/ai-picks.ts
+21:01:53.542 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.542 
+21:01:53.542 Import trace for requested module:
+21:01:53.542 ./src/lib/ai-picks.ts
+21:01:53.542 ./src/lib/template-ai.ts
+21:01:53.542 ./app/components/builder.tsx
+21:01:53.542 
+21:01:53.543 ./src/lib/ai-picks.ts
+21:01:53.543 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.543 
+21:01:53.543 Import trace for requested module:
+21:01:53.543 ./src/lib/ai-picks.ts
+21:01:53.543 ./src/lib/template-ai.ts
+21:01:53.543 ./app/components/builder.tsx
+21:01:53.543 
+21:01:53.543 ./src/lib/ai-picks.ts
+21:01:53.543 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.543 
+21:01:53.544 Import trace for requested module:
+21:01:53.544 ./src/lib/ai-picks.ts
+21:01:53.544 ./src/lib/template-ai.ts
+21:01:53.544 ./app/components/builder.tsx
+21:01:53.544 
+21:01:53.544 ./src/lib/ai-picks.ts
+21:01:53.544 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.544 
+21:01:53.544 Import trace for requested module:
+21:01:53.544 ./src/lib/ai-picks.ts
+21:01:53.544 ./src/lib/template-ai.ts
+21:01:53.544 ./app/components/builder.tsx
+21:01:53.545 
+21:01:53.545 ./src/lib/ai-picks.ts
+21:01:53.545 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.546 
+21:01:53.546 Import trace for requested module:
+21:01:53.546 ./src/lib/ai-picks.ts
+21:01:53.546 ./src/lib/template-ai.ts
+21:01:53.546 ./app/components/builder.tsx
+21:01:53.546 
+21:01:53.546 ./src/lib/ai-picks.ts
+21:01:53.546 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.546 
+21:01:53.546 Import trace for requested module:
+21:01:53.546 ./src/lib/ai-picks.ts
+21:01:53.546 ./src/lib/template-ai.ts
+21:01:53.546 ./app/components/builder.tsx
+21:01:53.546 
+21:01:53.547 ./src/lib/ai-picks.ts
+21:01:53.547 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.547 
+21:01:53.547 Import trace for requested module:
+21:01:53.547 ./src/lib/ai-picks.ts
+21:01:53.547 ./src/lib/template-ai.ts
+21:01:53.547 ./app/components/builder.tsx
+21:01:53.547 
+21:01:53.547 ./src/lib/ai-picks.ts
+21:01:53.547 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.548 
+21:01:53.549 Import trace for requested module:
+21:01:53.549 ./src/lib/ai-picks.ts
+21:01:53.549 ./src/lib/template-ai.ts
+21:01:53.549 ./app/components/builder.tsx
+21:01:53.550 
+21:01:53.550 ./src/lib/pick-filter.ts
+21:01:53.550 Attempted import error: 'applyFilters' is not exported from './filter-state.ts' (imported as 'applyFilters').
+21:01:53.550 
+21:01:53.550 Import trace for requested module:
+21:01:53.551 ./src/lib/pick-filter.ts
+21:01:53.551 ./app/leagues/page.tsx
+21:01:53.551 
+21:01:53.551 ./src/lib/template-ai.ts
+21:01:53.551 Attempted import error: 'matchesCardsState' is not exported from './filter-state.ts' (imported as 'matchesCardsState').
+21:01:53.551 
+21:01:53.551 Import trace for requested module:
+21:01:53.551 ./src/lib/template-ai.ts
+21:01:53.551 ./app/components/builder.tsx
+21:01:53.551 
+21:01:53.552 ./src/lib/template-ai.ts
+21:01:53.552 Attempted import error: 'applyFilters' is not exported from './filter-state.ts' (imported as 'applyFilters').
+21:01:53.552 
+21:01:53.552 Import trace for requested module:
+21:01:53.552 ./src/lib/template-ai.ts
+21:01:53.552 ./app/components/builder.tsx
+21:01:53.552 
+21:01:53.552 ./src/lib/template-ai.ts
+21:01:53.552 Attempted import error: 'targetSlip' is not exported from './targeting.ts' (imported as 'targetSlip').
+21:01:53.552 
+21:01:53.552 Import trace for requested module:
+21:01:53.552 ./src/lib/template-ai.ts
+21:01:53.552 ./app/components/builder.tsx
+21:01:53.552 
+21:01:53.552 ./src/lib/template-ai.ts
+21:01:53.552 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.553 
+21:01:53.553 Import trace for requested module:
+21:01:53.553 ./src/lib/template-ai.ts
+21:01:53.554 ./app/components/builder.tsx
+21:01:53.554 
+21:01:53.554 ./src/lib/template-ai.ts
+21:01:53.554 Attempted import error: 'targetSlip' is not exported from './targeting.ts' (imported as 'targetSlip').
+21:01:53.554 
+21:01:53.554 Import trace for requested module:
+21:01:53.554 ./src/lib/template-ai.ts
+21:01:53.555 ./app/components/builder.tsx
+21:01:53.555 
+21:01:53.555 ./src/lib/template-store.ts
+21:01:53.555 Attempted import error: 'normalizeCardsState' is not exported from './filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.555 
+21:01:53.556 Import trace for requested module:
+21:01:53.556 ./src/lib/template-store.ts
+21:01:53.556 ./app/components/builder.tsx
+21:01:53.556 
+21:01:53.556 ./src/lib/template-store.ts
+21:01:53.557 Attempted import error: 'normalizeCardsState' is not exported from './filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.557 
+21:01:53.557 Import trace for requested module:
+21:01:53.557 ./src/lib/template-store.ts
+21:01:53.557 ./app/components/builder.tsx
+21:01:53.557 
+21:01:53.557 ./src/lib/template-store.ts
+21:01:53.557 Attempted import error: 'normalizeCardsState' is not exported from './filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.557 
+21:01:53.557 Import trace for requested module:
+21:01:53.558 ./src/lib/template-store.ts
+21:01:53.558 ./app/components/builder.tsx
+21:01:53.558 
+21:01:53.558 ./app/api/ai/status/route.ts
+21:01:53.558 Attempted import error: 'CRITERIA' is not exported from '@/lib/criteria.ts' (imported as 'CRITERIA').
+21:01:53.558 
+21:01:53.558 Import trace for requested module:
+21:01:53.559 ./app/api/ai/status/route.ts
+21:01:53.560 
+21:01:53.560 ./app/api/ai/status/route.ts
+21:01:53.560 Attempted import error: 'VERIFICATION' is not exported from '@/lib/criteria.ts' (imported as 'VERIFICATION').
+21:01:53.560 
+21:01:53.561 Import trace for requested module:
+21:01:53.561 ./app/api/ai/status/route.ts
+21:01:53.561 
+21:01:53.561 ./app/api/ai/status/route.ts
+21:01:53.561 Attempted import error: 'VERIFICATION' is not exported from '@/lib/criteria.ts' (imported as 'VERIFICATION').
+21:01:53.561 
+21:01:53.561 Import trace for requested module:
+21:01:53.561 ./app/api/ai/status/route.ts
+21:01:53.561 
+21:01:53.561 ./app/api/ai/target-odds/route.ts
+21:01:53.561 Attempted import error: 'selectPerLeg' is not exported from '@/lib/targeting.ts' (imported as 'selectPerLeg').
+21:01:53.561 
+21:01:53.561 Import trace for requested module:
+21:01:53.561 ./app/api/ai/target-odds/route.ts
+21:01:53.561 
+21:01:53.561 ./app/api/ai/target-odds/route.ts
+21:01:53.561 Attempted import error: 'selectPerLegWindow' is not exported from '@/lib/targeting.ts' (imported as 'selectPerLegWindow').
+21:01:53.561 
+21:01:53.561 Import trace for requested module:
+21:01:53.561 ./app/api/ai/target-odds/route.ts
+21:01:53.561 
+21:01:53.561 ./app/api/ai/target-odds/route.ts
+21:01:53.561 Attempted import error: 'targetSlip' is not exported from '@/lib/targeting.ts' (imported as 'targetSlip').
+21:01:53.561 
+21:01:53.561 Import trace for requested module:
+21:01:53.561 ./app/api/ai/target-odds/route.ts
+21:01:53.561 
+21:01:53.562 ./app/api/auth/login/route.ts
+21:01:53.562 Attempted import error: 'logIn' is not exported from '@/lib/auth.ts' (imported as 'logIn').
+21:01:53.562 
+21:01:53.562 Import trace for requested module:
+21:01:53.562 ./app/api/auth/login/route.ts
+21:01:53.563 
+21:01:53.563 ./app/api/auth/login/route.ts
+21:01:53.563 Attempted import error: 'sessionCookie' is not exported from '@/lib/auth.ts' (imported as 'sessionCookie').
+21:01:53.563 
+21:01:53.563 Import trace for requested module:
+21:01:53.563 ./app/api/auth/login/route.ts
+21:01:53.563 
+21:01:53.563 ./app/api/auth/logout/route.ts
+21:01:53.563 Attempted import error: 'logOut' is not exported from '@/lib/auth.ts' (imported as 'logOut').
+21:01:53.563 
+21:01:53.563 Import trace for requested module:
+21:01:53.563 ./app/api/auth/logout/route.ts
+21:01:53.563 
+21:01:53.563 ./app/api/auth/logout/route.ts
+21:01:53.564 Attempted import error: 'readSessionToken' is not exported from '@/lib/auth.ts' (imported as 'readSessionToken').
+21:01:53.564 
+21:01:53.564 Import trace for requested module:
+21:01:53.564 ./app/api/auth/logout/route.ts
+21:01:53.564 
+21:01:53.564 ./app/api/auth/logout/route.ts
+21:01:53.564 Attempted import error: 'clearedSessionCookie' is not exported from '@/lib/auth.ts' (imported as 'clearedSessionCookie').
+21:01:53.564 
+21:01:53.564 Import trace for requested module:
+21:01:53.564 ./app/api/auth/logout/route.ts
+21:01:53.564 
+21:01:53.565 ./app/api/auth/signup/route.ts
+21:01:53.565 Attempted import error: 'signUp' is not exported from '@/lib/auth.ts' (imported as 'signUp').
+21:01:53.565 
+21:01:53.565 Import trace for requested module:
+21:01:53.565 ./app/api/auth/signup/route.ts
+21:01:53.566 
+21:01:53.566 ./app/api/auth/signup/route.ts
+21:01:53.566 Attempted import error: 'sessionCookie' is not exported from '@/lib/auth.ts' (imported as 'sessionCookie').
+21:01:53.566 
+21:01:53.566 Import trace for requested module:
+21:01:53.566 ./app/api/auth/signup/route.ts
+21:01:53.566 
+21:01:53.566 ./app/api/chat/route.ts
+21:01:53.566 Attempted import error: 'normalizeFilterState' is not exported from '@/lib/filter-state.ts' (imported as 'normalizeFilterState').
+21:01:53.566 
+21:01:53.566 Import trace for requested module:
+21:01:53.566 ./app/api/chat/route.ts
+21:01:53.566 
+21:01:53.566 ./app/api/chat/route.ts
+21:01:53.566 Attempted import error: 'applyFilterState' is not exported from '@/lib/filter-state.ts' (imported as 'applyFilterState').
+21:01:53.566 
+21:01:53.566 Import trace for requested module:
+21:01:53.566 ./app/api/chat/route.ts
+21:01:53.566 
+21:01:53.566 ./app/api/leagues/route.ts
+21:01:53.566 Attempted import error: 'LEAGUE_PRIORITY' is not exported from '@/lib/criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.567 
+21:01:53.567 Import trace for requested module:
+21:01:53.567 ./app/api/leagues/route.ts
+21:01:53.567 
+21:01:53.567 ./app/api/leagues/route.ts
+21:01:53.567 Attempted import error: 'LEAGUE_PRIORITY' is not exported from '@/lib/criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.567 
+21:01:53.567 Import trace for requested module:
+21:01:53.567 ./app/api/leagues/route.ts
+21:01:53.567 
+21:01:53.568 ./app/api/leagues/route.ts
+21:01:53.568 Attempted import error: 'LEAGUE_PRIORITY' is not exported from '@/lib/criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.568 
+21:01:53.568 Import trace for requested module:
+21:01:53.568 ./app/api/leagues/route.ts
+21:01:53.568 
+21:01:53.571 ./app/api/settings/route.ts
+21:01:53.571 Attempted import error: 'normalizeFilterState' is not exported from '@/lib/filter-state.ts' (imported as 'normalizeFilterState').
+21:01:53.571 
+21:01:53.571 Import trace for requested module:
+21:01:53.573 ./app/api/settings/route.ts
+21:01:53.573 
+21:01:53.573 ./app/api/templates/route.ts
+21:01:53.573 Attempted import error: 'normalizeCardsState' is not exported from '@/lib/filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.573 
+21:01:53.573 Import trace for requested module:
+21:01:53.573 ./app/api/templates/route.ts
+21:01:53.573 
+21:01:53.573 ./app/layout.tsx
+21:01:53.573 Attempted import error: 'SESSION_COOKIE' is not exported from '@/lib/auth.ts' (imported as 'SESSION_COOKIE').
+21:01:53.573 
+21:01:53.574 Import trace for requested module:
+21:01:53.574 ./app/layout.tsx
+21:01:53.574 
+21:01:53.574 ./app/layout.tsx
+21:01:53.574 Attempted import error: 'userForToken' is not exported from '@/lib/auth.ts' (imported as 'userForToken').
+21:01:53.574 
+21:01:53.574 Import trace for requested module:
+21:01:53.574 ./app/layout.tsx
+21:01:53.574 
+21:01:53.574 ./app/page.tsx
+21:01:53.574 Attempted import error: 'SESSION_COOKIE' is not exported from '@/lib/auth.ts' (imported as 'SESSION_COOKIE').
+21:01:53.574 
+21:01:53.574 Import trace for requested module:
+21:01:53.574 ./app/page.tsx
+21:01:53.574 
+21:01:53.575 ./app/page.tsx
+21:01:53.575 Attempted import error: 'userForToken' is not exported from '@/lib/auth.ts' (imported as 'userForToken').
+21:01:53.575 
+21:01:53.575 Import trace for requested module:
+21:01:53.575 ./app/page.tsx
+21:01:53.575 
+21:01:53.575 ./src/lib/agent-actions.ts
+21:01:53.575 Attempted import error: 'normalizeFilterState' is not exported from './filter-state.ts' (imported as 'normalizeFilterState').
+21:01:53.575 
+21:01:53.575 Import trace for requested module:
+21:01:53.575 ./src/lib/agent-actions.ts
+21:01:53.576 ./app/api/chat/route.ts
+21:01:53.576 
+21:01:53.576 ./src/lib/agent-actions.ts
+21:01:53.576 Attempted import error: 'normalizeFilterState' is not exported from './filter-state.ts' (imported as 'normalizeFilterState').
+21:01:53.576 
+21:01:53.576 Import trace for requested module:
+21:01:53.576 ./src/lib/agent-actions.ts
+21:01:53.576 ./app/api/chat/route.ts
+21:01:53.577 
+21:01:53.577 ./src/lib/agent-actions.ts
+21:01:53.577 Attempted import error: 'normalizeCardsState' is not exported from './filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.577 
+21:01:53.577 Import trace for requested module:
+21:01:53.577 ./src/lib/agent-actions.ts
+21:01:53.577 ./app/api/chat/route.ts
+21:01:53.577 
+21:01:53.577 ./src/lib/ai-agent.ts
+21:01:53.577 Attempted import error: 'applyFilterState' is not exported from './filter-state.ts' (imported as 'applyFilterState').
+21:01:53.577 
+21:01:53.577 Import trace for requested module:
+21:01:53.578 ./src/lib/ai-agent.ts
+21:01:53.578 ./app/api/chat/route.ts
+21:01:53.578 
+21:01:53.578 ./src/lib/ai-agent.ts
+21:01:53.578 Attempted import error: 'selectPerLeg' is not exported from './targeting.ts' (imported as 'selectPerLeg').
+21:01:53.578 
+21:01:53.578 Import trace for requested module:
+21:01:53.578 ./src/lib/ai-agent.ts
+21:01:53.578 ./app/api/chat/route.ts
+21:01:53.578 
+21:01:53.578 ./src/lib/ai-agent.ts
+21:01:53.578 Attempted import error: 'targetSlipRange' is not exported from './targeting.ts' (imported as 'targetSlipRange').
+21:01:53.578 
+21:01:53.578 Import trace for requested module:
+21:01:53.578 ./src/lib/ai-agent.ts
+21:01:53.578 ./app/api/chat/route.ts
+21:01:53.578 
+21:01:53.578 ./src/lib/ai-agent.ts
+21:01:53.579 Attempted import error: 'targetSlip' is not exported from './targeting.ts' (imported as 'targetSlip').
+21:01:53.579 
+21:01:53.579 Import trace for requested module:
+21:01:53.579 ./src/lib/ai-agent.ts
+21:01:53.579 ./app/api/chat/route.ts
+21:01:53.579 
+21:01:53.579 ./src/lib/ai-agent.ts
+21:01:53.579 Attempted import error: 'emptyStateCounts' is not exported from './data-state.ts' (imported as 'emptyStateCounts').
+21:01:53.579 
+21:01:53.579 Import trace for requested module:
+21:01:53.579 ./src/lib/ai-agent.ts
+21:01:53.579 ./app/api/chat/route.ts
+21:01:53.579 
+21:01:53.579 ./src/lib/ai-agent.ts
+21:01:53.579 Attempted import error: 'normalizeFilterState' is not exported from './filter-state.ts' (imported as 'normalizeFilterState').
+21:01:53.579 
+21:01:53.579 Import trace for requested module:
+21:01:53.579 ./src/lib/ai-agent.ts
+21:01:53.579 ./app/api/chat/route.ts
+21:01:53.579 
+21:01:53.579 ./src/lib/ai-engine.ts
+21:01:53.579 Attempted import error: 'CRITERIA' is not exported from './criteria.ts' (imported as 'CRITERIA').
+21:01:53.579 
+21:01:53.579 Import trace for requested module:
+21:01:53.583 ./src/lib/ai-engine.ts
+21:01:53.583 ./src/lib/run-ai.ts
+21:01:53.583 ./app/api/ai/agent/route.ts
+21:01:53.583 
+21:01:53.583 ./src/lib/ai-engine.ts
+21:01:53.584 Attempted import error: 'VERIFICATION' is not exported from './criteria.ts' (imported as 'VERIFICATION').
+21:01:53.584 
+21:01:53.584 Import trace for requested module:
+21:01:53.584 ./src/lib/ai-engine.ts
+21:01:53.586 ./src/lib/run-ai.ts
+21:01:53.586 ./app/api/ai/agent/route.ts
+21:01:53.586 
+21:01:53.586 ./src/lib/ai-engine.ts
+21:01:53.586 Attempted import error: 'VERIFICATION' is not exported from './criteria.ts' (imported as 'VERIFICATION').
+21:01:53.586 
+21:01:53.586 Import trace for requested module:
+21:01:53.586 ./src/lib/ai-engine.ts
+21:01:53.586 ./src/lib/run-ai.ts
+21:01:53.586 ./app/api/ai/agent/route.ts
+21:01:53.586 
+21:01:53.586 ./src/lib/ai-engine.ts
+21:01:53.586 Attempted import error: 'emptyStateCounts' is not exported from './data-state.ts' (imported as 'emptyStateCounts').
+21:01:53.586 
+21:01:53.587 Import trace for requested module:
+21:01:53.587 ./src/lib/ai-engine.ts
+21:01:53.587 ./src/lib/run-ai.ts
+21:01:53.587 ./app/api/ai/agent/route.ts
+21:01:53.587 
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.587 
+21:01:53.587 Import trace for requested module:
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 ./src/lib/ai-agent.ts
+21:01:53.587 ./app/api/chat/route.ts
+21:01:53.587 
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.587 
+21:01:53.587 Import trace for requested module:
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 ./src/lib/ai-agent.ts
+21:01:53.587 ./app/api/chat/route.ts
+21:01:53.587 
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.587 
+21:01:53.587 Import trace for requested module:
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 ./src/lib/ai-agent.ts
+21:01:53.587 ./app/api/chat/route.ts
+21:01:53.587 
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.587 
+21:01:53.587 Import trace for requested module:
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 ./src/lib/ai-agent.ts
+21:01:53.587 ./app/api/chat/route.ts
+21:01:53.587 
+21:01:53.587 ./src/lib/ai-picks.ts
+21:01:53.587 Attempted import error: 'FIT_SCORE_WEIGHTS' is not exported from './criteria.ts' (imported as 'FIT_SCORE_WEIGHTS').
+21:01:53.588 
+21:01:53.588 Import trace for requested module:
+21:01:53.588 ./src/lib/ai-picks.ts
+21:01:53.588 ./src/lib/ai-agent.ts
+21:01:53.588 ./app/api/chat/route.ts
+21:01:53.588 
+21:01:53.588 ./src/lib/ai-picks.ts
+21:01:53.588 Attempted import error: 'LEAGUE_PRIORITY' is not exported from './criteria.ts' (imported as 'LEAGUE_PRIORITY').
+21:01:53.588 
+21:01:53.588 Import trace for requested module:
+21:01:53.588 ./src/lib/ai-picks.ts
+21:01:53.588 ./src/lib/ai-agent.ts
+21:01:53.588 ./app/api/chat/route.ts
+21:01:53.588 
+21:01:53.588 ./src/lib/ai-picks.ts
+21:01:53.588 Attempted import error: 'FIT_SCORE_WEIGHTS' is not exported from './criteria.ts' (imported as 'FIT_SCORE_WEIGHTS').
+21:01:53.588 
+21:01:53.588 Import trace for requested module:
+21:01:53.588 ./src/lib/ai-picks.ts
+21:01:53.588 ./src/lib/ai-agent.ts
+21:01:53.588 ./app/api/chat/route.ts
+21:01:53.588 
+21:01:53.588 ./src/lib/ai-picks.ts
+21:01:53.588 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.588 
+21:01:53.588 Import trace for requested module:
+21:01:53.588 ./src/lib/ai-picks.ts
+21:01:53.588 ./src/lib/ai-agent.ts
+21:01:53.588 ./app/api/chat/route.ts
+21:01:53.588 
+21:01:53.588 ./src/lib/ai-picks.ts
+21:01:53.589 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.589 
+21:01:53.589 Import trace for requested module:
+21:01:53.589 ./src/lib/ai-picks.ts
+21:01:53.589 ./src/lib/ai-agent.ts
+21:01:53.589 ./app/api/chat/route.ts
+21:01:53.589 
+21:01:53.590 ./src/lib/ai-picks.ts
+21:01:53.590 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.591 
+21:01:53.591 Import trace for requested module:
+21:01:53.591 ./src/lib/ai-picks.ts
+21:01:53.591 ./src/lib/ai-agent.ts
+21:01:53.591 ./app/api/chat/route.ts
+21:01:53.591 
+21:01:53.591 ./src/lib/ai-picks.ts
+21:01:53.591 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.591 
+21:01:53.591 Import trace for requested module:
+21:01:53.591 ./src/lib/ai-picks.ts
+21:01:53.591 ./src/lib/ai-agent.ts
+21:01:53.591 ./app/api/chat/route.ts
+21:01:53.591 
+21:01:53.591 ./src/lib/ai-picks.ts
+21:01:53.591 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.591 
+21:01:53.591 Import trace for requested module:
+21:01:53.591 ./src/lib/ai-picks.ts
+21:01:53.591 ./src/lib/ai-agent.ts
+21:01:53.592 ./app/api/chat/route.ts
+21:01:53.592 
+21:01:53.592 ./src/lib/ai-picks.ts
+21:01:53.592 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.592 
+21:01:53.592 Import trace for requested module:
+21:01:53.592 ./src/lib/ai-picks.ts
+21:01:53.592 ./src/lib/ai-agent.ts
+21:01:53.592 ./app/api/chat/route.ts
+21:01:53.592 
+21:01:53.592 ./src/lib/ai-picks.ts
+21:01:53.592 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.592 
+21:01:53.592 Import trace for requested module:
+21:01:53.592 ./src/lib/ai-picks.ts
+21:01:53.592 ./src/lib/ai-agent.ts
+21:01:53.592 ./app/api/chat/route.ts
+21:01:53.592 
+21:01:53.592 ./src/lib/ai-picks.ts
+21:01:53.593 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.593 
+21:01:53.593 Import trace for requested module:
+21:01:53.593 ./src/lib/ai-picks.ts
+21:01:53.593 ./src/lib/ai-agent.ts
+21:01:53.593 ./app/api/chat/route.ts
+21:01:53.593 
+21:01:53.593 ./src/lib/ai-picks.ts
+21:01:53.593 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.593 
+21:01:53.593 Import trace for requested module:
+21:01:53.593 ./src/lib/ai-picks.ts
+21:01:53.594 ./src/lib/ai-agent.ts
+21:01:53.594 ./app/api/chat/route.ts
+21:01:53.594 
+21:01:53.594 ./src/lib/alternatives.ts
+21:01:53.594 Attempted import error: 'ACCUMULATOR' is not exported from './criteria.ts' (imported as 'ACCUMULATOR').
+21:01:53.594 
+21:01:53.594 Import trace for requested module:
+21:01:53.594 ./src/lib/alternatives.ts
+21:01:53.594 ./src/lib/ai-agent.ts
+21:01:53.594 ./app/api/chat/route.ts
+21:01:53.594 
+21:01:53.594 ./src/lib/candidates.ts
+21:01:53.594 Attempted import error: 'TIERS' is not exported from './criteria.ts' (imported as 'TIERS').
+21:01:53.595 
+21:01:53.595 Import trace for requested module:
+21:01:53.595 ./src/lib/candidates.ts
+21:01:53.595 ./src/lib/revalidate.ts
+21:01:53.595 ./src/lib/ai-agent.ts
+21:01:53.595 ./app/api/chat/route.ts
+21:01:53.595 
+21:01:53.595 ./src/lib/candidates.ts
+21:01:53.595 Attempted import error: 'ODDS_BANDS' is not exported from './criteria.ts' (imported as 'ODDS_BANDS').
+21:01:53.595 
+21:01:53.595 Import trace for requested module:
+21:01:53.595 ./src/lib/candidates.ts
+21:01:53.595 ./src/lib/revalidate.ts
+21:01:53.595 ./src/lib/ai-agent.ts
+21:01:53.595 ./app/api/chat/route.ts
+21:01:53.595 
+21:01:53.595 ./src/lib/evaluator.ts
+21:01:53.595 Attempted import error: 'VERIFICATION' is not exported from './criteria.ts' (imported as 'VERIFICATION').
+21:01:53.595 
+21:01:53.595 Import trace for requested module:
+21:01:53.595 ./src/lib/evaluator.ts
+21:01:53.595 ./src/lib/ai-engine.ts
+21:01:53.595 ./src/lib/run-ai.ts
+21:01:53.595 ./app/api/ai/agent/route.ts
+21:01:53.596 
+21:01:53.596 ./src/lib/evaluator.ts
+21:01:53.596 Attempted import error: 'VERIFICATION' is not exported from './criteria.ts' (imported as 'VERIFICATION').
+21:01:53.596 
+21:01:53.596 Import trace for requested module:
+21:01:53.596 ./src/lib/evaluator.ts
+21:01:53.596 ./src/lib/ai-engine.ts
+21:01:53.596 ./src/lib/run-ai.ts
+21:01:53.596 ./app/api/ai/agent/route.ts
+21:01:53.597 
+21:01:53.597 ./src/lib/evaluator.ts
+21:01:53.597 Attempted import error: 'emptyStateCounts' is not exported from './data-state.ts' (imported as 'emptyStateCounts').
+21:01:53.597 
+21:01:53.597 Import trace for requested module:
+21:01:53.597 ./src/lib/evaluator.ts
+21:01:53.597 ./src/lib/ai-engine.ts
+21:01:53.597 ./src/lib/run-ai.ts
+21:01:53.597 ./app/api/ai/agent/route.ts
+21:01:53.597 
+21:01:53.597 ./src/lib/fd-provider.ts
+21:01:53.598 Attempted import error: 'MATCHING' is not exported from './criteria.ts' (imported as 'MATCHING').
+21:01:53.598 
+21:01:53.598 Import trace for requested module:
+21:01:53.598 ./src/lib/fd-provider.ts
+21:01:53.598 ./app/api/model/estimates/route.ts
+21:01:53.598 
+21:01:53.598 ./src/lib/llm/index.ts
+21:01:53.598 Attempted import error: 'ALL_PROVIDERS' is not exported from './providers.ts' (imported as 'ALL_PROVIDERS').
+21:01:53.598 
+21:01:53.598 Import trace for requested module:
+21:01:53.598 ./src/lib/llm/index.ts
+21:01:53.598 ./src/lib/ai-agent.ts
+21:01:53.598 ./app/api/chat/route.ts
+21:01:53.599 
+21:01:53.599 ./src/lib/llm/index.ts
+21:01:53.599 Attempted import error: 'ALL_PROVIDERS' is not exported from './providers.ts' (imported as 'ALL_PROVIDERS').
+21:01:53.599 
+21:01:53.599 Import trace for requested module:
+21:01:53.599 ./src/lib/llm/index.ts
+21:01:53.599 ./src/lib/ai-agent.ts
+21:01:53.599 ./app/api/chat/route.ts
+21:01:53.599 
+21:01:53.599 ./src/lib/llm/index.ts
+21:01:53.599 Attempted import error: 'ALL_PROVIDERS' is not exported from './providers.ts' (imported as 'ALL_PROVIDERS').
+21:01:53.599 
+21:01:53.599 Import trace for requested module:
+21:01:53.599 ./src/lib/llm/index.ts
+21:01:53.600 ./src/lib/ai-agent.ts
+21:01:53.600 ./app/api/chat/route.ts
+21:01:53.600 
+21:01:53.600 ./src/lib/model/strengths.ts
+21:01:53.600 Attempted import error: 'MATCHING' is not exported from '../criteria.ts' (imported as 'MATCHING').
+21:01:53.600 
+21:01:53.600 Import trace for requested module:
+21:01:53.600 ./src/lib/model/strengths.ts
+21:01:53.600 ./app/api/model/estimates/route.ts
+21:01:53.600 
+21:01:53.600 ./src/lib/pick-filter.ts
+21:01:53.600 Attempted import error: 'applyFilters' is not exported from './filter-state.ts' (imported as 'applyFilters').
+21:01:53.600 
+21:01:53.600 Import trace for requested module:
+21:01:53.600 ./src/lib/pick-filter.ts
+21:01:53.600 ./app/api/ai/pick-n/route.ts
+21:01:53.601 
+21:01:53.601 ./src/lib/revalidate.ts
+21:01:53.601 Attempted import error: 'ODDS_BANDS' is not exported from './criteria.ts' (imported as 'ODDS_BANDS').
+21:01:53.601 
+21:01:53.601 Import trace for requested module:
+21:01:53.601 ./src/lib/revalidate.ts
+21:01:53.601 ./src/lib/ai-agent.ts
+21:01:53.601 ./app/api/chat/route.ts
+21:01:53.601 
+21:01:53.601 ./src/lib/session.ts
+21:01:53.601 Attempted import error: 'userForToken' is not exported from './auth.ts' (imported as 'userForToken').
+21:01:53.601 
+21:01:53.601 Import trace for requested module:
+21:01:53.601 ./src/lib/session.ts
+21:01:53.601 ./app/api/codegen/route.ts
+21:01:53.601 
+21:01:53.601 ./src/lib/session.ts
+21:01:53.601 Attempted import error: 'readSessionToken' is not exported from './auth.ts' (imported as 'readSessionToken').
+21:01:53.601 
+21:01:53.601 Import trace for requested module:
+21:01:53.601 ./src/lib/session.ts
+21:01:53.601 ./app/api/codegen/route.ts
+21:01:53.601 
+21:01:53.601 ./src/lib/template-store.ts
+21:01:53.601 Attempted import error: 'normalizeCardsState' is not exported from './filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.601 
+21:01:53.601 Import trace for requested module:
+21:01:53.601 ./src/lib/template-store.ts
+21:01:53.601 ./app/api/templates/route.ts
+21:01:53.601 
+21:01:53.601 ./src/lib/template-store.ts
+21:01:53.602 Attempted import error: 'normalizeCardsState' is not exported from './filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.602 
+21:01:53.602 Import trace for requested module:
+21:01:53.602 ./src/lib/template-store.ts
+21:01:53.602 ./app/api/templates/route.ts
+21:01:53.602 
+21:01:53.602 ./src/lib/template-store.ts
+21:01:53.602 Attempted import error: 'normalizeCardsState' is not exported from './filter-state.ts' (imported as 'normalizeCardsState').
+21:01:53.602 
+21:01:53.602 Import trace for requested module:
+21:01:53.602 ./src/lib/template-store.ts
+21:01:53.602 ./app/api/templates/route.ts
+21:01:53.602 
+21:01:53.602 ./src/lib/user-settings-store.ts
+21:01:53.602 Attempted import error: 'createDefaultFilterState' is not exported from './filter-state.ts' (imported as 'createDefaultFilterState').
+21:01:53.603 
+21:01:53.603 Import trace for requested module:
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 ./app/api/model/estimates/route.ts
+21:01:53.603 
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 Attempted import error: 'normalizeFilterState' is not exported from './filter-state.ts' (imported as 'normalizeFilterState').
+21:01:53.603 
+21:01:53.603 Import trace for requested module:
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 ./app/api/model/estimates/route.ts
+21:01:53.603 
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 Attempted import error: 'createDefaultFilterState' is not exported from './filter-state.ts' (imported as 'createDefaultFilterState').
+21:01:53.603 
+21:01:53.603 Import trace for requested module:
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 ./app/api/model/estimates/route.ts
+21:01:53.603 
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 Attempted import error: 'createDefaultFilterState' is not exported from './filter-state.ts' (imported as 'createDefaultFilterState').
+21:01:53.603 
+21:01:53.603 Import trace for requested module:
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 ./app/api/model/estimates/route.ts
+21:01:53.603 
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 Attempted import error: 'normalizeFilterState' is not exported from './filter-state.ts' (imported as 'normalizeFilterState').
+21:01:53.603 
+21:01:53.603 Import trace for requested module:
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.603 ./app/api/model/estimates/route.ts
+21:01:53.603 
+21:01:53.603 ./src/lib/user-settings-store.ts
+21:01:53.604 Attempted import error: 'ALL_PROVIDERS' is not exported from './llm/providers.ts' (imported as 'ALL_PROVIDERS').
+21:01:53.604 
+21:01:53.604 Import trace for requested module:
+21:01:53.604 ./src/lib/user-settings-store.ts
+21:01:53.604 ./app/api/model/estimates/route.ts
+21:01:53.604 
+21:01:53.604 ./src/lib/user-settings-store.ts
+21:01:53.604 Attempted import error: 'ALL_PROVIDERS' is not exported from './llm/providers.ts' (imported as 'ALL_PROVIDERS').
+21:01:53.604 
+21:01:53.604 Import trace for requested module:
+21:01:53.604 ./src/lib/user-settings-store.ts
+21:01:53.604 ./app/api/model/estimates/route.ts
+21:01:53.604 
+21:02:03.102 <w> [webpack.cache.PackFileCacheStrategy] Skipped not serializable cache item 'Compilation/modules|/vercel/build/node_modules/next/dist/build/webpack/loaders/css-loader/src/index.js??ruleSet[1].rules[14].oneOf[12].use[2]!/vercel/build/node_modules/next/dist/build/webpack/loaders/postcss-loader/src/index.js??ruleSet[1].rules[14].oneOf[12].use[3]!/vercel/build/app/globals.css': No serializer registered for PostCSSSyntaxError
+21:02:03.102 <w> while serializing webpack/lib/cache/PackFileCacheStrategy.PackContentItems -> webpack/lib/NormalModule -> webpack/lib/ModuleBuildError -> PostCSSSyntaxError
+21:02:03.335 Failed to compile.
+21:02:03.335 
+21:02:03.335 ./app/globals.css:15:11
+21:02:03.335 Syntax error: /vercel/build/app/globals.css The `font-display` class does not exist. If `font-display` is a custom class, make sure it is defined within a `@layer` directive.
+21:02:03.335 
+21:02:03.335   13 |   .btn-emerald { @apply btn bg-emerald-500 text-navy-950 hover:bg-emerald-400; }
+21:02:03.335   14 |   .btn-ghost { @apply btn border border-white/15 text-slate-200 hover:bg-white/10; }
+21:02:03.335 > 15 |   .odds { @apply font-display font-bold tabular-nums text-gold-400; }
+21:02:03.335      |           ^
+21:02:03.335   16 | }
+21:02:03.335   17 | 
+21:02:03.335 
+21:02:03.335 ./app/globals.css
+21:02:03.335 Syntax error: /vercel/build/app/globals.css The `font-display` class does not exist. If `font-display` is a custom class, make sure it is defined within a `@layer` directive. (15:11)
+21:02:03.335 
+21:02:03.335   13 |   .btn-emerald { @apply btn bg-emerald-500 text-navy-950 hover:bg-emerald-400; }
+21:02:03.335   14 |   .btn-ghost { @apply btn border border-white/15 text-slate-200 hover:bg-white/10; }
+21:02:03.335 > 15 |   .odds { @apply font-display font-bold tabular-nums text-gold-400; }
+21:02:03.335      |           ^
+21:02:03.335   16 | }
+21:02:03.335   17 | 
+21:02:03.335 
+21:02:03.335     at tryRunOrWebpackError (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:312989)
+21:02:03.335     at __webpack_require_module__ (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:131165)
+21:02:03.335     at __nested_webpack_require_153728__ (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:130607)
+21:02:03.336     at /vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:131454
+21:02:03.336     at symbolIterator (/vercel/build/node_modules/next/dist/compiled/neo-async/async.js:1:14444)
+21:02:03.336     at done (/vercel/build/node_modules/next/dist/compiled/neo-async/async.js:1:14824)
+21:02:03.336     at Hook.eval [as callAsync] (eval at create (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:13:28858), <anonymous>:15:1)
+21:02:03.336     at Hook.CALL_ASYNC_DELEGATE [as _callAsync] (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:13:26012)
+21:02:03.336     at /vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:130328
+21:02:03.336     at symbolIterator (/vercel/build/node_modules/next/dist/compiled/neo-async/async.js:1:14402)
+21:02:03.336 -- inner error --
+21:02:03.336 Syntax error: /vercel/build/app/globals.css The `font-display` class does not exist. If `font-display` is a custom class, make sure it is defined within a `@layer` directive. (15:11)
+21:02:03.336 
+21:02:03.337   13 |   .btn-emerald { @apply btn bg-emerald-500 text-navy-950 hover:bg-emerald-400; }
+21:02:03.337   14 |   .btn-ghost { @apply btn border border-white/15 text-slate-200 hover:bg-white/10; }
+21:02:03.337 > 15 |   .odds { @apply font-display font-bold tabular-nums text-gold-400; }
+21:02:03.337      |           ^
+21:02:03.337   16 | }
+21:02:03.337   17 | 
+21:02:03.337 
+21:02:03.337     at Object.<anonymous> (/vercel/build/node_modules/next/dist/build/webpack/loaders/css-loader/src/index.js??ruleSet[1].rules[14].oneOf[12].use[2]!/vercel/build/node_modules/next/dist/build/webpack/loaders/postcss-loader/src/index.js??ruleSet[1].rules[14].oneOf[12].use[3]!/vercel/build/app/globals.css:1:7)
+21:02:03.337     at /vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:922493
+21:02:03.337     at Hook.eval [as call] (eval at create (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:13:28636), <anonymous>:7:1)
+21:02:03.337     at Hook.CALL_DELEGATE [as _call] (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:13:25906)
+21:02:03.338     at /vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:131198
+21:02:03.338     at tryRunOrWebpackError (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:312943)
+21:02:03.338     at __webpack_require_module__ (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:131165)
+21:02:03.338     at __nested_webpack_require_153728__ (/vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:130607)
+21:02:03.338     at /vercel/build/node_modules/next/dist/compiled/webpack/bundle5.js:28:131454
+21:02:03.338     at symbolIterator (/vercel/build/node_modules/next/dist/compiled/neo-async/async.js:1:14444)
+21:02:03.338 
+21:02:03.338 Generated code for /vercel/build/node_modules/next/dist/build/webpack/loaders/css-loader/src/index.js??ruleSet[1].rules[14].oneOf[12].use[2]!/vercel/build/node_modules/next/dist/build/webpack/loaders/postcss-loader/src/index.js??ruleSet[1].rules[14].oneOf[12].use[3]!/vercel/build/app/globals.css
+21:02:03.338 
+21:02:03.339 Import trace for requested module:
+21:02:03.339 ./app/globals.css
+21:02:03.339 
+21:02:03.345 
+21:02:03.345 > Build failed because of webpack errors
+21:02:03.392 Error: [BUILD_UTILS_SPAWN_1] Command "npm run build" exited with 1
